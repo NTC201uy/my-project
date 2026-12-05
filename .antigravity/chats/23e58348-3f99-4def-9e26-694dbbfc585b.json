@@ -1,0 +1,21 @@
+{
+  "sessionId": "23e58348-3f99-4def-9e26-694dbbfc585b",
+  "name": "sb_publishable_n0CTgOCJOCmsrWMQnaxuFA_czQyY50-",
+  "createdAt": "2026-12-05T06:06:15.078Z",
+  "filename": "23e58348-3f99-4def-9e26-694dbbfc585b.json",
+  "geminiStarted": false,
+  "messages": [
+    {
+      "id": "5284d9b8-1597-4c12-becf-bf3b90472fa9",
+      "role": "user",
+      "content": "sb_publishable_n0CTgOCJOCmsrWMQnaxuFA_czQyY50-",
+      "status": "pending",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-05T06:06:15.948Z",
+      "sender": "ios",
+      "is_cancelled": false
+    }
+  ]
+}
