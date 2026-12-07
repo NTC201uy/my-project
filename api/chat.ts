@@ -6,19 +6,32 @@ interface ApiRequest extends IncomingMessage {
 }
 
 function send(res: ServerResponse, statusCode: number, data: unknown): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(data));
 }
 
 export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
   if (req.method !== 'POST') {
     send(res, 405, { error: 'Use POST /api/chat.' });
     return;
   }
   try {
     let body = req.body;
-    if (body === undefined) {
+    if (typeof body === 'string' && body.trim()) {
+      body = JSON.parse(body);
+    } else if (body === undefined) {
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);

@@ -7,12 +7,23 @@ interface ApiRequest extends IncomingMessage {
 }
 
 function send(res: ServerResponse, statusCode: number, data: unknown): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(data));
 }
 
 export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
   if (req.method !== 'POST') {
     send(res, 405, { error: 'Use POST /api/live-token.' });
     return;
@@ -23,8 +34,12 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     return;
   }
   try {
-    let body = req.body;
-    if (body === undefined) {
+    let body: { model?: string } | undefined;
+    if (req.body && typeof req.body === 'object') {
+      body = req.body;
+    } else if (typeof req.body === 'string' && req.body.trim()) {
+      body = JSON.parse(req.body) as { model?: string };
+    } else {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
       const raw = Buffer.concat(chunks).toString('utf8');
