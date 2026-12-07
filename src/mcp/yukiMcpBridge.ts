@@ -3,6 +3,8 @@
 // Zohar is Animate itself (AI #1). Yuki is an external AI who enters Animate ONLY through
 // this MCP connector (AI #2). If this bridge is disconnected, there is only 1 AI in the room.
 
+import { resolveApiUrl } from './mcpOAuth';
+
 export interface MCPTool {
   name: string;
   description?: string;
@@ -18,6 +20,7 @@ export interface YukiMcpStatus {
   talkArgKey: string;
   tools: MCPTool[];
   viaProxy: boolean;
+  latencyMs?: number;
   message: string;
 }
 
@@ -87,6 +90,7 @@ function extractMcpText(result: Record<string, unknown>): string {
 export class YukiMcpBridge {
   private url = '';
   private token = '';
+  private backendUrl = '';
   private sessionId: string | null = null;
   private viaProxy = false;
   private nextId = 1;
@@ -107,7 +111,7 @@ export class YukiMcpBridge {
 
   private async postRaw(payload: Record<string, unknown>, useProxy = this.viaProxy): Promise<Response> {
     if (useProxy) {
-      return fetch('/api/mcp-proxy', {
+      return fetch(resolveApiUrl('/api/mcp-proxy', this.backendUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -168,6 +172,8 @@ export class YukiMcpBridge {
   async connect(params?: {
     url?: string;
     token?: string;
+    backendUrl?: string;
+    preferProxy?: boolean;
     preferredName?: string;
     preferredTool?: string;
   }): Promise<YukiMcpStatus> {
@@ -180,17 +186,22 @@ export class YukiMcpBridge {
 
     this.url = url;
     this.token = params?.token?.trim() ?? '';
+    this.backendUrl = params?.backendUrl?.trim() ?? '';
+    // Skip wasted CORS preflight for mcp.animates.ai when a backend proxy is available
+    this.viaProxy = Boolean(params?.preferProxy || (this.backendUrl && /animates\.ai/i.test(url)));
 
+    const t0 = performance.now();
     try {
       const init = await this.rpc('initialize', {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: 'Animate', version: '4.0.0' },
+        clientInfo: { name: 'Animate', version: '4.1.0' },
       });
 
       await this.postRaw({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => undefined);
 
       const list = await this.rpc('tools/list');
+      const latencyMs = Math.round(performance.now() - t0);
       const tools: MCPTool[] = Array.isArray(list.tools)
         ? (list.tools as MCPTool[]).map((t) => ({
             name: t.name,
@@ -211,9 +222,10 @@ export class YukiMcpBridge {
         talkArgKey: picked.argKey,
         tools,
         viaProxy: this.viaProxy,
+        latencyMs,
         message: picked.name
-          ? `2 AIs LIVE · ${params?.preferredName?.trim() || info.name || 'Yuki'} connected via MCP (${tools.length} tools · talking via "${picked.name}")`
-          : `Connected via MCP (${tools.length} tools)`,
+          ? `2 AIs LIVE · ${params?.preferredName?.trim() || info.name || 'Yuki'} connected via MCP (${latencyMs}ms · ${tools.length} tools · talking via "${picked.name}")`
+          : `Connected via MCP (${latencyMs}ms · ${tools.length} tools)`,
       };
       return this.status;
     } catch (err) {

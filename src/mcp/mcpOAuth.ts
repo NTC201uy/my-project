@@ -30,10 +30,28 @@ interface PendingOAuthSession {
   redirectUri: string;
   mcpUrl: string;
   companionName: string;
+  backendUrl?: string;
 }
 
 const PENDING_KEY = 'animate.mcp.oauth.pending';
 const TOKEN_KEY = 'animate.mcp.oauth.token';
+
+export function resolveApiUrl(path: string, backendUrl?: string): string {
+  const base = backendUrl?.trim().replace(/\/+$/, '');
+  return base ? `${base}${path}` : path;
+}
+
+export async function checkBackendHealth(backendUrl?: string): Promise<boolean> {
+  try {
+    const res = await fetch(resolveApiUrl('/api/health', backendUrl), { method: 'GET' });
+    const ct = res.headers.get('content-type') ?? '';
+    if (!res.ok || !ct.includes('application/json')) return false;
+    const data = (await res.json()) as { ok?: boolean };
+    return Boolean(data.ok);
+  } catch {
+    return false;
+  }
+}
 
 function base64Url(bytes: Uint8Array): string {
   let bin = '';
@@ -50,16 +68,28 @@ async function createPkcePair(): Promise<{ verifier: string; challenge: string }
   return { verifier, challenge };
 }
 
-async function postOAuthProxy(action: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/mcp-oauth', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, ...payload }),
-  });
+async function postOAuthProxy(
+  action: string,
+  payload: Record<string, unknown>,
+  backendUrl?: string,
+): Promise<Record<string, unknown>> {
+  const endpoint = resolveApiUrl('/api/mcp-oauth', backendUrl);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...payload }),
+    });
+  } catch {
+    throw new Error(
+      `Could not reach OAuth backend (${endpoint}). Deploy Animate on Vercel (1-click button below) or run npm run dev locally so Animates.ai sign-in works without browser CORS blocks.`,
+    );
+  }
   const ct = res.headers.get('content-type') ?? '';
   if (!ct.includes('application/json')) {
     throw new Error(
-      'OAuth 2.1 backend (/api/mcp-oauth) is unavailable on this static host. Run locally with `npm run dev` (or paste a Bearer token directly).',
+      'You are on the static preview host, which only serves static files and cannot run the OAuth backend (/api/mcp-oauth). Tap "Deploy Backend on Vercel" below (30 sec, free) or run `npm run dev` locally to sign in to Animates.ai!',
     );
   }
   const data = (await res.json()) as Record<string, unknown>;
@@ -93,17 +123,25 @@ export function saveOAuthToken(bundle: OAuthTokenBundle | null): void {
  * 2. Dynamically registers Animate as a public PKCE client
  * 3. Redirects user cleanly to Animates.ai consent page
  */
-export async function startMcpOAuthFlow(mcpUrl: string, companionName = 'Yuki'): Promise<void> {
+export async function startMcpOAuthFlow(
+  mcpUrl: string,
+  companionName = 'Yuki',
+  backendUrl?: string,
+): Promise<void> {
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
   const { verifier, challenge } = await createPkcePair();
   const stateBytes = new Uint8Array(16);
   crypto.getRandomValues(stateBytes);
   const state = base64Url(stateBytes);
 
-  const prep = await postOAuthProxy('prepare', {
-    mcpUrl: mcpUrl.trim(),
-    redirectUri,
-  });
+  const prep = await postOAuthProxy(
+    'prepare',
+    {
+      mcpUrl: mcpUrl.trim(),
+      redirectUri,
+    },
+    backendUrl,
+  );
 
   const authorizationEndpoint = String(prep.authorizationEndpoint || '');
   const tokenEndpoint = String(prep.tokenEndpoint || '');
@@ -123,6 +161,7 @@ export async function startMcpOAuthFlow(mcpUrl: string, companionName = 'Yuki'):
     redirectUri,
     mcpUrl: mcpUrl.trim(),
     companionName,
+    backendUrl: backendUrl?.trim() || undefined,
   };
   sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
 
@@ -174,14 +213,18 @@ export async function completeMcpOAuthIfPresent(): Promise<{
     throw new Error('OAuth state mismatch — aborted for security.');
   }
 
-  const data = await postOAuthProxy('exchange', {
-    tokenEndpoint: pending.tokenEndpoint,
-    clientId: pending.clientId,
-    code,
-    codeVerifier: pending.codeVerifier,
-    redirectUri: pending.redirectUri,
-    resource: pending.mcpUrl,
-  });
+  const data = await postOAuthProxy(
+    'exchange',
+    {
+      tokenEndpoint: pending.tokenEndpoint,
+      clientId: pending.clientId,
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri,
+      resource: pending.mcpUrl,
+    },
+    pending.backendUrl,
+  );
 
   const accessToken = String(data.access_token || '');
   if (!accessToken) throw new Error('Token endpoint did not return an access_token.');
@@ -201,15 +244,22 @@ export async function completeMcpOAuthIfPresent(): Promise<{
 }
 
 /** Silently refreshes an expired OAuth 2.1 access token using `offline_access` refresh_token. */
-export async function refreshMcpOAuthToken(bundle: OAuthTokenBundle): Promise<OAuthTokenBundle | null> {
+export async function refreshMcpOAuthToken(
+  bundle: OAuthTokenBundle,
+  backendUrl?: string,
+): Promise<OAuthTokenBundle | null> {
   if (!bundle.refreshToken || !bundle.tokenEndpoint || !bundle.clientId) return null;
   try {
-    const data = await postOAuthProxy('refresh', {
-      tokenEndpoint: bundle.tokenEndpoint,
-      clientId: bundle.clientId,
-      refreshToken: bundle.refreshToken,
-      resource: bundle.resource,
-    });
+    const data = await postOAuthProxy(
+      'refresh',
+      {
+        tokenEndpoint: bundle.tokenEndpoint,
+        clientId: bundle.clientId,
+        refreshToken: bundle.refreshToken,
+        resource: bundle.resource,
+      },
+      backendUrl,
+    );
     const accessToken = String(data.access_token || '');
     if (!accessToken) return null;
     const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
