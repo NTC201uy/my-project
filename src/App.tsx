@@ -37,10 +37,20 @@ const STARTER_PROMPTS = [
   'Give me a quick pep talk to get started',
 ];
 
-function createStaticFallbackReply(text: string): string {
+function createStaticFallbackReply(text: string, historyCount: number): string {
   const lower = text.toLowerCase();
-  if (/\b(build|building|making|creating|coding|app|project|new)\b/.test(lower)) {
+  if (/\b(hi|hey|hello|yo|sup|morning|evening)\b/.test(lower)) {
+    return "Hey!! So good to see you! What's on your mind today—working on anything fun?";
+  }
+  if (/\b(build|building|making|creating|coding|app|project|feature|idea|new)\b/.test(lower)) {
     return "Ooh, I love that you're building something new! Tell me what you're tackling first—I'm rooting for you!";
+  }
+  if (/\b(stuck|hard|bug|error|broken|tired|stressed)\b/.test(lower)) {
+    return "Ugh, I feel that—hit a snag like that and it can drain you fast. Want to walk me through what's giving you trouble?";
+  }
+  if (historyCount > 1) {
+    const snippet = text.length > 55 ? `${text.slice(0, 52).trim()}...` : text.trim();
+    return `I hear you on "${snippet}"—sounds like things are moving along! How are you feeling about it so far?`;
   }
   return "That sounds awesome! Tell me a little more about what you're up to—I'd love to hear where you're taking it next.";
 }
@@ -93,9 +103,13 @@ export default function App() {
       const contentType = response.headers.get('content-type') ?? '';
       let replyText: string;
 
-      if (response.status === 404 || !contentType.includes('application/json')) {
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        !contentType.includes('application/json')
+      ) {
         // Graceful fallback when previewed on a static-only host without /api/chat.
-        replyText = createStaticFallbackReply(trimmed);
+        replyText = createStaticFallbackReply(trimmed, historyPayload.length);
         setChatMode('placeholder');
       } else {
         const data = (await response.json()) as ChatApiResponse;

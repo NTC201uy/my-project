@@ -4,5 +4,6 @@ import tailwindcss from '@tailwindcss/vite';
 import { chatApiPlugin } from './server/chatApiPlugin';
 
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss(), chatApiPlugin()],
 });
