@@ -1,13 +1,36 @@
-// True 1–8 FPS StreamingVLM / Temporal Video Vision Engine.
-// - Continuously samples camera or screen share at up to 8 FPS into a rolling ring buffer.
-// - Computes real-time optical frame-delta to detect motion bursts and scene cuts.
-// - Streams raw 8 FPS frames directly to a dedicated StreamingVLM / vLLM GPU server
-//   over WebSocket when configured, OR feeds chronological multi-frame bursts (4-6 frames)
-//   into Gemini multimodal vision & Gemini Live so Animate understands MOTION over time!
+// True 1–8 FPS Real-Time StreamingVLM Engine
+// ------------------------------------------
+// 1. Continuously samples Camera, Screen Share, OR Yuki's 3D First-Person Eye-Cam at up to 8 FPS
+//    into a rolling 24-frame temporal ring buffer.
+// 2. Computes real-time 64x36 optical frame-delta to detect motion bursts and scene cuts.
+// 3. Streams chronological multi-frame windows into a REAL Streaming VLM backend with
+//    token-by-token live output:
+//      a) Dedicated StreamingVLM / vLLM GPU WebSocket (gpu-vision-server/server.py)
+//      b) OpenAI-compatible Streaming VLM SSE (MIT StreamingVLM, vLLM Qwen2.5-VL/Qwen3-VL,
+//         OpenRouter, Groq Llama-4-Scout, Ollama, LM Studio) — direct or via /api/vlm-stream
+//      c) Native Gemini Multimodal Token Streaming (generateContentStream / /api/vlm-stream)
+// 4. Also pipes live frames into Gemini Live bidirectional WebSocket when Live Voice is on.
 
-export type VisionSource = 'none' | 'camera' | 'screen';
+import { GoogleGenAI } from '@google/genai';
+import { DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
+import { resolveApiUrl } from '../mcp/mcpOAuth';
+
+export type VisionSource = 'none' | 'camera' | 'screen' | 'yuki_eyes';
 export type VisualEventType = 'idle' | 'steady_motion' | 'motion_burst' | 'scene_cut';
 export type GpuVlmState = 'disconnected' | 'connecting' | 'streaming' | 'error';
+export type VlmBackendMode = 'auto' | 'gemini_stream' | 'openai_stream' | 'gpu_ws';
+
+export interface VlmStreamConfig {
+  mode: VlmBackendMode;
+  continuousStream: boolean;
+  streamIntervalMs: number;
+  geminiKey: string;
+  geminiModel: string;
+  openaiEndpoint: string;
+  openaiApiKey: string;
+  openaiModel: string;
+  backendUrl: string;
+}
 
 export interface BufferedFrame {
   ts: number;
@@ -24,6 +47,9 @@ export interface VisionTelemetry {
   eventType: VisualEventType;
   gpuVlmState: GpuVlmState;
   gpuVlmDetail: string;
+  activeBackend: string;
+  isStreamingTokens: boolean;
+  latencyMs: number;
   currentUnderstanding: string;
 }
 
@@ -35,12 +61,59 @@ export const INITIAL_VISION_TELEMETRY: VisionTelemetry = {
   motionScore: 0,
   eventType: 'idle',
   gpuVlmState: 'disconnected',
-  gpuVlmDetail: 'Browser 8 FPS ring buffer ready',
-  currentUnderstanding: 'Vision standby — turn on Camera or Screen Share',
+  gpuVlmDetail: 'Ready — supports Gemini Stream, OpenAI-compat VLM (vLLM/Qwen-VL/Groq/OpenRouter/Ollama), or GPU WS',
+  activeBackend: 'Standby',
+  isStreamingTokens: false,
+  latencyMs: 0,
+  currentUnderstanding: 'Vision standby — turn on Camera, Screen Share, or Yuki Eyes',
 };
+
+export const VLM_PRESETS = [
+  {
+    id: 'gemini',
+    label: 'Gemini 2.5 Flash Stream',
+    mode: 'gemini_stream' as VlmBackendMode,
+    endpoint: '',
+    model: 'gemini-2.5-flash',
+    hint: 'Uses your Gemini API key (or Vercel server key) with real-time token streaming.',
+  },
+  {
+    id: 'groq',
+    label: 'Groq Llama 4 Scout (Ultra-Fast)',
+    mode: 'openai_stream' as VlmBackendMode,
+    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    hint: 'Sub-second multimodal streaming VLM via Groq.',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter Qwen2.5-VL 72B',
+    mode: 'openai_stream' as VlmBackendMode,
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'qwen/qwen2.5-vl-72b-instruct',
+    hint: 'Cloud Qwen2.5-VL streaming VLM via OpenRouter.',
+  },
+  {
+    id: 'vllm',
+    label: 'Local vLLM / StreamingVLM (Qwen-VL)',
+    mode: 'openai_stream' as VlmBackendMode,
+    endpoint: 'http://127.0.0.1:8000/v1/chat/completions',
+    model: 'Qwen/Qwen2.5-VL-7B-Instruct',
+    hint: 'Local or remote MIT StreamingVLM / vLLM OpenAI-compatible server.',
+  },
+  {
+    id: 'ollama',
+    label: 'Local Ollama (Qwen2.5-VL)',
+    mode: 'openai_stream' as VlmBackendMode,
+    endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+    model: 'qwen2.5vl:7b',
+    hint: 'Run `ollama run qwen2.5vl:7b` locally for private streaming vision.',
+  },
+] as const;
 
 export class StreamingVlmEngine {
   private videoEl: HTMLVideoElement | null = null;
+  private sourceCanvas: HTMLCanvasElement | null = null;
   private stream: MediaStream | null = null;
   private captureCanvas: HTMLCanvasElement;
   private diffCanvas: HTMLCanvasElement;
@@ -58,17 +131,42 @@ export class StreamingVlmEngine {
   private actualFps = 0;
   private lastEventTriggerAt = 0;
   private lastLiveFrameAt = 0;
+  private lastStreamInferAt = 0;
+  private streamInferBusy = false;
+  private streamAbort: AbortController | null = null;
+  private streamBackoffUntil = 0;
+  private recentTimeline: string[] = [];
+
+  private vlmConfig: VlmStreamConfig = {
+    mode: 'auto',
+    continuousStream: true,
+    streamIntervalMs: 3200,
+    geminiKey: '',
+    geminiModel: DEFAULT_TEXT_MODEL,
+    openaiEndpoint: '',
+    openaiApiKey: '',
+    openaiModel: 'Qwen/Qwen2.5-VL-7B-Instruct',
+    backendUrl: '',
+  };
 
   // Dedicated GPU StreamingVLM / vLLM WebSocket link
   private vlmWs: WebSocket | null = null;
   private gpuVlmState: GpuVlmState = 'disconnected';
-  private gpuVlmDetail = 'Browser 8 FPS ring buffer ready';
+  private gpuVlmDetail = INITIAL_VISION_TELEMETRY.gpuVlmDetail;
+  private activeBackend = 'Standby';
+  private isStreamingTokens = false;
+  private latencyMs = 0;
 
   // Callbacks
   private onTelemetry?: (t: VisionTelemetry) => void;
   private onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
   private onLiveFrame?: (base64Jpeg: string) => void;
-  private onGpuVlmMessage?: (sceneUnderstanding: string, reaction?: string) => void;
+  private onStreamObservation?: (
+    sceneUnderstanding: string,
+    frames: string[],
+    meta: { eventType: VisualEventType; source: VisionSource; latencyMs: number; backend: string },
+  ) => void;
+  private getSpatialContext?: () => string;
   private onStreamEnded?: () => void;
   private autoReactEnabled = true;
   private currentUnderstanding = INITIAL_VISION_TELEMETRY.currentUnderstanding;
@@ -84,14 +182,25 @@ export class StreamingVlmEngine {
     onTelemetry?: (t: VisionTelemetry) => void;
     onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
     onLiveFrame?: (base64Jpeg: string) => void;
-    onGpuVlmMessage?: (sceneUnderstanding: string, reaction?: string) => void;
+    onStreamObservation?: (
+      sceneUnderstanding: string,
+      frames: string[],
+      meta: { eventType: VisualEventType; source: VisionSource; latencyMs: number; backend: string },
+    ) => void;
+    getSpatialContext?: () => string;
     onStreamEnded?: () => void;
   }): void {
     this.onTelemetry = handlers.onTelemetry;
     this.onVisualEvent = handlers.onVisualEvent;
     this.onLiveFrame = handlers.onLiveFrame;
-    this.onGpuVlmMessage = handlers.onGpuVlmMessage;
+    this.onStreamObservation = handlers.onStreamObservation;
+    this.getSpatialContext = handlers.getSpatialContext;
     this.onStreamEnded = handlers.onStreamEnded;
+  }
+
+  updateStreamConfig(partial: Partial<VlmStreamConfig>): void {
+    this.vlmConfig = { ...this.vlmConfig, ...partial };
+    this.streamBackoffUntil = 0;
   }
 
   setTargetFps(fps: number): void {
@@ -115,8 +224,17 @@ export class StreamingVlmEngine {
     return this.videoEl;
   }
 
+  getSourceCanvas(): HTMLCanvasElement | null {
+    return this.sourceCanvas;
+  }
+
   getSource(): VisionSource {
     return this.source;
+  }
+
+  /** Returns the single most recent JPEG frame (base64) if available. */
+  getLatestFrame(): string | null {
+    return this.ringBuffer.length > 0 ? this.ringBuffer[this.ringBuffer.length - 1].base64 : null;
   }
 
   /**
@@ -158,25 +276,41 @@ export class StreamingVlmEngine {
 
       ws.onopen = () => {
         this.gpuVlmState = 'streaming';
-        this.gpuVlmDetail = `Connected to StreamingVLM GPU (${this.targetFps} FPS)`;
-        ws.send(JSON.stringify({ type: 'config', fps: this.targetFps }));
+        this.activeBackend = 'GPU StreamingVLM WS';
+        this.gpuVlmDetail = `Streaming live at ${this.targetFps} FPS over GPU WebSocket`;
+        ws.send(JSON.stringify({ type: 'config', fps: this.targetFps, source: this.source }));
         this.emitTelemetry(0, 'idle');
       };
 
       ws.onmessage = (evt) => {
         try {
           const data = JSON.parse(String(evt.data)) as {
+            type?: 'delta' | 'final' | 'error';
             sceneUnderstanding?: string;
             understanding?: string;
-            reply?: string;
-            reaction?: string;
+            latencyMs?: number;
+            backend?: string;
           };
           const scene = (data.sceneUnderstanding || data.understanding || '').trim();
-          const reaction = (data.reply || data.reaction || '').trim() || undefined;
-          if (scene) {
+          if (data.type === 'delta' && scene) {
+            this.isStreamingTokens = true;
             this.currentUnderstanding = scene;
-            this.onGpuVlmMessage?.(scene, reaction);
-            this.emitTelemetry(0, 'steady_motion');
+            this.emitTelemetry(0.12, 'steady_motion');
+            return;
+          }
+          if (scene) {
+            this.isStreamingTokens = false;
+            this.latencyMs = data.latencyMs ?? this.latencyMs;
+            this.activeBackend = data.backend || 'GPU StreamingVLM WS';
+            this.currentUnderstanding = scene;
+            this.recentTimeline = [...this.recentTimeline, scene].slice(-8);
+            this.onStreamObservation?.(scene, this.getTemporalBurst(4), {
+              eventType: 'steady_motion',
+              source: this.source,
+              latencyMs: this.latencyMs,
+              backend: this.activeBackend,
+            });
+            this.emitTelemetry(0.1, 'steady_motion');
           }
         } catch {
           // ignore malformed frames
@@ -191,6 +325,7 @@ export class StreamingVlmEngine {
 
       ws.onclose = () => {
         this.vlmWs = null;
+        this.isStreamingTokens = false;
         if (this.gpuVlmState !== 'error') {
           this.gpuVlmState = 'disconnected';
           this.gpuVlmDetail = 'StreamingVLM GPU disconnected';
@@ -211,7 +346,7 @@ export class StreamingVlmEngine {
       this.vlmWs = null;
     }
     this.gpuVlmState = 'disconnected';
-    this.gpuVlmDetail = 'Browser 8 FPS ring buffer ready';
+    this.gpuVlmDetail = INITIAL_VISION_TELEMETRY.gpuVlmDetail;
     this.emitTelemetry(0, 'idle');
   }
 
@@ -244,11 +379,30 @@ export class StreamingVlmEngine {
     return this.attachStream(stream, 'screen');
   }
 
-  private async attachStream(stream: MediaStream, source: VisionSource): Promise<HTMLVideoElement> {
+  /** Attaches Yuki's live 3D First-Person Eye-Cam canvas into the 8 FPS StreamingVLM pipeline! */
+  startCanvasStream(canvas: HTMLCanvasElement, source: 'yuki_eyes' = 'yuki_eyes'): void {
+    this.stopMedia();
+    this.sourceCanvas = canvas;
+    this.source = source;
+    this.ringBuffer = [];
+    this.prevLuma = null;
+    this.recentTimeline = [];
+    this.streamBackoffUntil = 0;
+    this.currentUnderstanding = `Streaming Yuki's 3D first-person eyes at ${this.targetFps} FPS…`;
+    if (this.vlmWs?.readyState === WebSocket.OPEN) {
+      this.vlmWs.send(JSON.stringify({ type: 'config', fps: this.targetFps, source }));
+    }
+    this.restartCaptureLoop();
+    this.emitTelemetry(0, 'idle');
+  }
+
+  private async attachStream(stream: MediaStream, source: 'camera' | 'screen'): Promise<HTMLVideoElement> {
     this.stream = stream;
     this.source = source;
     this.ringBuffer = [];
     this.prevLuma = null;
+    this.recentTimeline = [];
+    this.streamBackoffUntil = 0;
 
     const video = document.createElement('video');
     video.srcObject = stream;
@@ -268,8 +422,11 @@ export class StreamingVlmEngine {
 
     this.currentUnderstanding =
       source === 'screen'
-        ? `Watching live screen at ${this.targetFps} FPS…`
-        : `Watching live camera at ${this.targetFps} FPS…`;
+        ? `Streaming live screen at ${this.targetFps} FPS…`
+        : `Streaming live camera at ${this.targetFps} FPS…`;
+    if (this.vlmWs?.readyState === WebSocket.OPEN) {
+      this.vlmWs.send(JSON.stringify({ type: 'config', fps: this.targetFps, source }));
+    }
     this.restartCaptureLoop();
     this.emitTelemetry(0, 'idle');
     return video;
@@ -284,15 +441,275 @@ export class StreamingVlmEngine {
     this.timer = window.setInterval(() => this.sampleTick(), intervalMs);
   }
 
-  private sampleTick(): void {
-    const video = this.videoEl;
-    if (!video || video.readyState < 2 || video.videoWidth === 0) return;
+  /** Triggers an immediate real-time streaming VLM pass over the latest temporal frames. */
+  async triggerStreamingPassNow(eventType: VisualEventType = 'steady_motion'): Promise<string | null> {
+    if (this.streamInferBusy || this.ringBuffer.length === 0) return null;
+    return this.runStreamingVlmPass(eventType);
+  }
 
-    // 1. Compute fast 64x36 grayscale motion delta
+  private hasOpenAiVlm(): boolean {
+    return /^https?:\/\//i.test(this.vlmConfig.openaiEndpoint.trim());
+  }
+
+  private async runStreamingVlmPass(eventType: VisualEventType): Promise<string | null> {
+    if (this.streamInferBusy) return null;
+    const frames = this.getTemporalBurst(4);
+    if (frames.length === 0) return null;
+
+    const cfg = this.vlmConfig;
+    const useOpenAi =
+      (cfg.mode === 'openai_stream' || (cfg.mode === 'auto' && this.hasOpenAiVlm())) && this.hasOpenAiVlm();
+    const hasGeminiKey = Boolean(cfg.geminiKey.trim());
+
+    this.streamInferBusy = true;
+    this.lastStreamInferAt = performance.now();
+    this.isStreamingTokens = true;
+    this.streamAbort = new AbortController();
+    const t0 = performance.now();
+    const sourceLabel =
+      this.source === 'yuki_eyes'
+        ? "Yuki's 3D first-person eyes inside the sanctuary"
+        : this.source === 'screen'
+          ? "user's live screen share"
+          : "user's live camera";
+    const spatialCtx = this.getSpatialContext?.() || '';
+
+    try {
+      let finalText = '';
+      let backendName = 'StreamingVLM';
+
+      // Path A: Direct browser Gemini Multimodal Token Streaming (zero server hop, ultra-low latency!)
+      if (!useOpenAi && hasGeminiKey) {
+        const model = cfg.geminiModel.trim() || DEFAULT_TEXT_MODEL;
+        backendName = `Gemini Stream (${model})`;
+        this.activeBackend = backendName;
+        const ai = new GoogleGenAI({ apiKey: cfg.geminiKey.trim() });
+        const recent = this.recentTimeline.slice(-4).map((s) => `- ${s}`).join('\n') || '(stream just started)';
+        const prompt = [
+          `Continuous live video stream (${frames.length} ordered frames from ${this.targetFps} FPS buffer, source: ${sourceLabel}).`,
+          spatialCtx ? `Observer spatial context: ${spatialCtx}` : '',
+          `Recent timeline:\n${recent}`,
+          'In ONE crisp, grounded live sentence (<22 words), describe what is actively visible or changing right now across these frames. No preamble or markdown.',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const parts = [
+          ...frames.map((data) => ({ inlineData: { mimeType: 'image/jpeg', data } })),
+          { text: prompt },
+        ];
+        const stream = await ai.models.generateContentStream({
+          model,
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction:
+              'You are a real-time StreamingVLM vision cortex. Stream one vivid, factual live sentence describing motion, objects, or scene state.',
+            temperature: 0.45,
+            maxOutputTokens: 90,
+          },
+        });
+        for await (const chunk of stream) {
+          if (this.streamAbort?.signal.aborted) break;
+          const delta = chunk.text ?? '';
+          if (delta) {
+            finalText += delta;
+            this.currentUnderstanding = finalText.trim();
+            this.emitTelemetry(0.15, eventType);
+          }
+        }
+      } else {
+        // Path B: Real SSE Streaming via /api/vlm-stream (OpenAI-compat vLLM/StreamingVLM/Groq/OpenRouter/Ollama OR server Gemini!)
+        const apiUrl = resolveApiUrl('/api/vlm-stream', cfg.backendUrl);
+        let resp: Response | null = null;
+        try {
+          resp = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: this.streamAbort.signal,
+            body: JSON.stringify({
+              provider: useOpenAi ? 'openai_compat' : 'gemini',
+              endpointUrl: useOpenAi ? cfg.openaiEndpoint.trim() : undefined,
+              apiKey: useOpenAi ? cfg.openaiApiKey.trim() : cfg.geminiKey.trim() || undefined,
+              model: useOpenAi ? cfg.openaiModel.trim() : cfg.geminiModel.trim() || undefined,
+              frames,
+              timeline: this.recentTimeline.slice(-5),
+              sourceLabel,
+              yukiContext: spatialCtx || undefined,
+            }),
+          });
+        } catch {
+          resp = null;
+        }
+
+        // Direct fallback for OpenAI-compatible CORS-enabled endpoints (e.g. Groq / OpenRouter / local Ollama) on static hosts
+        if ((!resp || !resp.ok || !(resp.headers.get('content-type') ?? '').includes('text/event-stream')) && useOpenAi) {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (cfg.openaiApiKey.trim() && cfg.openaiApiKey.trim() !== 'EMPTY') {
+            headers.Authorization = `Bearer ${cfg.openaiApiKey.trim()}`;
+          }
+          const direct = await fetch(cfg.openaiEndpoint.trim(), {
+            method: 'POST',
+            headers,
+            signal: this.streamAbort.signal,
+            body: JSON.stringify({
+              model: cfg.openaiModel.trim() || 'Qwen/Qwen2.5-VL-7B-Instruct',
+              stream: true,
+              temperature: 0.45,
+              max_tokens: 90,
+              messages: [
+                {
+                  role: 'system',
+                  content: 'You are a real-time StreamingVLM perception cortex. Output one crisp live sentence (<22 words).',
+                },
+                {
+                  role: 'user',
+                  content: [
+                    ...frames.map((b64) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } })),
+                    {
+                      type: 'text',
+                      text: `Continuous live feed (${frames.length} ordered frames, source: ${sourceLabel}). ${spatialCtx} Describe what is actively visible or changing right now in one crisp sentence (<22 words).`,
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+          if (!direct.ok || !direct.body) {
+            throw new Error(`Streaming VLM HTTP ${direct.status}`);
+          }
+          backendName = `StreamingVLM (${cfg.openaiModel.trim() || 'VLM'})`;
+          this.activeBackend = backendName;
+          const reader = direct.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const p = JSON.parse(payload) as {
+                  choices?: Array<{ delta?: { content?: string } }>;
+                };
+                const d = p.choices?.[0]?.delta?.content ?? '';
+                if (d) {
+                  finalText += d;
+                  this.currentUnderstanding = finalText.trim();
+                  this.emitTelemetry(0.15, eventType);
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } else if (resp && resp.ok && resp.body && (resp.headers.get('content-type') ?? '').includes('text/event-stream')) {
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload) continue;
+              try {
+                const ev = JSON.parse(payload) as {
+                  type?: 'delta' | 'done' | 'error';
+                  full?: string;
+                  backend?: string;
+                  error?: string;
+                };
+                if (ev.type === 'error') {
+                  throw new Error(ev.error || 'Streaming VLM error');
+                }
+                if (ev.type === 'delta' && ev.full) {
+                  finalText = ev.full;
+                  this.currentUnderstanding = finalText.trim();
+                  this.emitTelemetry(0.15, eventType);
+                } else if (ev.type === 'done') {
+                  if (ev.full) finalText = ev.full;
+                  if (ev.backend) backendName = ev.backend;
+                }
+              } catch (inner) {
+                if (inner instanceof Error && inner.message !== 'Unexpected end of JSON input') {
+                  throw inner;
+                }
+              }
+            }
+          }
+        } else {
+          // No streaming key/endpoint available yet — back off gently for 20s and show clear status
+          this.activeBackend = 'Needs VLM Key';
+          this.streamBackoffUntil = performance.now() + 20_000;
+          this.currentUnderstanding =
+            'Buffer live — add Gemini API key or Streaming VLM endpoint (Groq/OpenRouter/vLLM/Ollama) in Settings → 8 FPS VLM';
+          return null;
+        }
+      }
+
+      const cleaned = finalText.trim().replace(/^["']|["']$/g, '').slice(0, 240);
+      this.latencyMs = Math.round(performance.now() - t0);
+      this.activeBackend = backendName;
+      if (cleaned) {
+        this.currentUnderstanding = cleaned;
+        this.recentTimeline = [...this.recentTimeline, cleaned].slice(-8);
+        this.onStreamObservation?.(cleaned, frames, {
+          eventType,
+          source: this.source,
+          latencyMs: this.latencyMs,
+          backend: backendName,
+        });
+      }
+      return cleaned || null;
+    } catch (err) {
+      if (this.streamAbort?.signal.aborted) return null;
+      const msg = err instanceof Error ? err.message : 'Streaming VLM unavailable';
+      this.activeBackend = 'VLM Paused';
+      this.gpuVlmDetail = msg.slice(0, 140);
+      this.streamBackoffUntil = performance.now() + 14_000;
+      return null;
+    } finally {
+      this.isStreamingTokens = false;
+      this.streamInferBusy = false;
+      this.streamAbort = null;
+      this.emitTelemetry(0, 'idle');
+    }
+  }
+
+  private sampleTick(): void {
+    let drawSource: CanvasImageSource | null = null;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (this.source === 'yuki_eyes' && this.sourceCanvas) {
+      if (this.sourceCanvas.width === 0 || this.sourceCanvas.height === 0) return;
+      drawSource = this.sourceCanvas;
+      srcW = this.sourceCanvas.width;
+      srcH = this.sourceCanvas.height;
+    } else if (this.videoEl && this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0) {
+      drawSource = this.videoEl;
+      srcW = this.videoEl.videoWidth;
+      srcH = this.videoEl.videoHeight;
+    } else {
+      return;
+    }
+
+    // 1. Compute fast 64x36 grayscale optical motion delta
     const dCtx = this.diffCanvas.getContext('2d', { willReadFrequently: true });
     let delta = 0;
     if (dCtx) {
-      dCtx.drawImage(video, 0, 0, 64, 36);
+      dCtx.drawImage(drawSource, 0, 0, 64, 36);
       const rgba = dCtx.getImageData(0, 0, 64, 36).data;
       const count = 64 * 36;
       const luma = new Uint8Array(count);
@@ -312,18 +729,18 @@ export class StreamingVlmEngine {
     }
 
     // 2. Encode compact JPEG frame into the rolling temporal ring buffer
-    const maxW = this.targetFps >= 6 ? 512 : 640;
-    const scale = Math.min(1, maxW / video.videoWidth);
-    const w = Math.max(1, Math.round(video.videoWidth * scale));
-    const h = Math.max(1, Math.round(video.videoHeight * scale));
+    const maxW = this.targetFps >= 6 ? 480 : 600;
+    const scale = Math.min(1, maxW / srcW);
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
     if (this.captureCanvas.width !== w || this.captureCanvas.height !== h) {
       this.captureCanvas.width = w;
       this.captureCanvas.height = h;
     }
     const cCtx = this.captureCanvas.getContext('2d');
     if (!cCtx) return;
-    cCtx.drawImage(video, 0, 0, w, h);
-    const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.68);
+    cCtx.drawImage(drawSource, 0, 0, w, h);
+    const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.65);
     const base64 = dataUrl.split(',')[1];
     if (!base64) return;
 
@@ -341,11 +758,13 @@ export class StreamingVlmEngine {
       this.lastFpsSampleAt = now;
     }
 
-    // 3. Stream raw 8 FPS frames directly to dedicated GPU StreamingVLM server if connected!
-    if (this.vlmWs && this.vlmWs.readyState === WebSocket.OPEN) {
+    // 3. Stream raw 8 FPS frames directly to dedicated GPU StreamingVLM server if connected
+    const hasGpuVlm = this.vlmWs?.readyState === WebSocket.OPEN;
+    if (hasGpuVlm && this.vlmWs) {
       this.vlmWs.send(
         JSON.stringify({
           type: 'frame',
+          source: this.source,
           ts: Date.now(),
           delta: Number(delta.toFixed(4)),
           mimeType: 'image/jpeg',
@@ -360,20 +779,34 @@ export class StreamingVlmEngine {
       this.onLiveFrame(base64);
     }
 
-    // 5. Classify temporal visual event (Scene Cut vs Motion Burst vs Steady)
+    // 5. Classify temporal visual event
     let eventType: VisualEventType = 'idle';
     if (delta >= 0.14) eventType = 'scene_cut';
-    else if (delta >= 0.065) eventType = 'motion_burst';
-    else if (delta >= 0.02) eventType = 'steady_motion';
+    else if (delta >= 0.06) eventType = 'motion_burst';
+    else if (delta >= 0.018) eventType = 'steady_motion';
 
-    // Trigger multi-frame temporal understanding automatically when something notable happens!
-    const hasGpuVlm = this.vlmWs?.readyState === WebSocket.OPEN;
+    // 6. Continuous Real-Time Streaming VLM Inference Loop (token-by-token!)
+    const interval = Math.max(1800, this.vlmConfig.streamIntervalMs);
+    const fastTrigger = (eventType === 'scene_cut' || eventType === 'motion_burst') && now - this.lastStreamInferAt >= 1400;
+    const periodicTrigger = now - this.lastStreamInferAt >= interval;
+    if (
+      !hasGpuVlm &&
+      this.vlmConfig.continuousStream &&
+      !this.streamInferBusy &&
+      now >= this.streamBackoffUntil &&
+      this.ringBuffer.length >= 2 &&
+      (fastTrigger || periodicTrigger)
+    ) {
+      void this.runStreamingVlmPass(eventType);
+    }
+
+    // 7. Major visual change event hook (for Zohar/Yuki vocal/chat auto-reaction)
     if (
       !hasGpuVlm &&
       this.autoReactEnabled &&
       (eventType === 'scene_cut' || eventType === 'motion_burst') &&
       this.ringBuffer.length >= 3 &&
-      now - this.lastEventTriggerAt >= 11000
+      now - this.lastEventTriggerAt >= 12000
     ) {
       this.lastEventTriggerAt = now;
       const frames = this.getTemporalBurst(5);
@@ -393,6 +826,9 @@ export class StreamingVlmEngine {
       eventType,
       gpuVlmState: this.gpuVlmState,
       gpuVlmDetail: this.gpuVlmDetail,
+      activeBackend: this.source === 'none' ? 'Standby' : this.activeBackend,
+      isStreamingTokens: this.isStreamingTokens,
+      latencyMs: this.latencyMs,
       currentUnderstanding: this.currentUnderstanding,
     });
   }
@@ -402,6 +838,10 @@ export class StreamingVlmEngine {
       window.clearInterval(this.timer);
       this.timer = null;
     }
+    this.streamAbort?.abort();
+    this.streamAbort = null;
+    this.streamInferBusy = false;
+    this.isStreamingTokens = false;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     if (this.videoEl) {
@@ -409,10 +849,12 @@ export class StreamingVlmEngine {
       this.videoEl.srcObject = null;
       this.videoEl = null;
     }
+    this.sourceCanvas = null;
     this.ringBuffer = [];
     this.prevLuma = null;
     this.source = 'none';
     this.actualFps = 0;
+    this.activeBackend = 'Standby';
     this.currentUnderstanding = INITIAL_VISION_TELEMETRY.currentUnderstanding;
     this.emitTelemetry(0, 'idle');
   }
