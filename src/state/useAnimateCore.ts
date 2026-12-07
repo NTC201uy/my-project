@@ -36,10 +36,16 @@ import {
   INITIAL_VISION_TELEMETRY,
   StreamingVlmEngine,
   type VisionTelemetry,
+  type VlmBackendMode,
 } from '../vision/streamingVlmEngine';
 import type { GpuQualityMode } from '../world/GpuEngine';
 import type { WeatherTheme } from '../world/pbrAndSky';
 import { commandAvatarEmote, commandAvatarGoTo } from '../world/physicsAndNav';
+import {
+  buildYukiPerceptionPrompt,
+  describeYukiSpatialSight,
+  parseAndExecuteYukiAgency,
+} from '../world/yukiVisionAndAgency';
 
 export interface AnimateMessage extends ConversationTurn {
   id: string;
@@ -55,11 +61,19 @@ export interface AnimateSettings {
   liveModel: string;
   visionFps: number; // 2, 4, or 8 FPS
   streamAutoReact: boolean;
+  vlmBackendMode: VlmBackendMode;
+  vlmContinuousStream: boolean;
+  vlmStreamIntervalMs: number;
+  vlmEndpointUrl: string;
+  vlmApiKey: string;
+  vlmModel: string;
   gpuVlmUrl: string;
   yukiMcpUrl: string;
   yukiMcpToken: string;
   yukiMcpName: string;
   yukiMcpTool: string;
+  yukiFreeWill: boolean;
+  yukiSightLoop: boolean;
   backendUrl: string;
   gpuMode: GpuQualityMode;
   weather: WeatherTheme;
@@ -79,11 +93,19 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   liveModel: '',
   visionFps: 4,
   streamAutoReact: true,
+  vlmBackendMode: 'auto',
+  vlmContinuousStream: true,
+  vlmStreamIntervalMs: 3200,
+  vlmEndpointUrl: '',
+  vlmApiKey: '',
+  vlmModel: 'Qwen/Qwen2.5-VL-7B-Instruct',
   gpuVlmUrl: '',
   yukiMcpUrl: YUKI_DEFAULT_MCP_URL,
   yukiMcpToken: '',
   yukiMcpName: 'Yuki',
   yukiMcpTool: '',
+  yukiFreeWill: true,
+  yukiSightLoop: true,
   backendUrl: '',
   gpuMode: 'auto',
   weather: 'storm_meadow',
@@ -137,7 +159,7 @@ async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<
   }
   if (serverChatOk) {
     try {
-      const r = await fetch('/api/chat', {
+      const r = await fetch(resolveApiUrl('/api/chat', settings.backendUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req),
