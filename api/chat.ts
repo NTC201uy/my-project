@@ -1,40 +1,26 @@
+// Serverless version of /api/chat (works on hosts like Vercel).
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { generateYukiReply, type ChatTurn } from '../server/yukiChat';
+import { runBrain, sanitizeRequest } from '../shared/brain';
 
 interface ApiRequest extends IncomingMessage {
-  body?: {
-    message?: unknown;
-    history?: unknown;
-  };
+  body?: unknown;
 }
 
-interface ApiResponse extends ServerResponse {
-  status?: (code: number) => ApiResponse;
-  json?: (data: unknown) => void;
+function send(res: ServerResponse, statusCode: number, data: unknown): void {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
-  const send = (statusCode: number, data: unknown) => {
-    if (res.status && res.json) {
-      const responseWithStatus = res.status(statusCode);
-      if (responseWithStatus.json) {
-        responseWithStatus.json(data);
-        return;
-      }
-    }
-    res.statusCode = statusCode;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify(data));
-  };
-
+export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
   if (req.method !== 'POST') {
-    send(405, { error: 'Method not allowed. Use POST /api/chat.' });
+    send(res, 405, { error: 'Method not allowed. Use POST /api/chat.' });
     return;
   }
 
   try {
     let body = req.body;
-    if (!body) {
+    if (body === undefined) {
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
@@ -43,36 +29,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       body = raw ? JSON.parse(raw) : {};
     }
 
-    const message = typeof body?.message === 'string' ? body.message.trim() : '';
-    if (!message) {
-      send(400, { error: 'A non-empty message is required.' });
+    const request = sanitizeRequest(body);
+    if (!request) {
+      send(res, 400, { error: 'A non-empty message is required.' });
       return;
     }
 
-    const history: ChatTurn[] = Array.isArray(body?.history)
-      ? body.history
-          .filter(
-            (item): item is ChatTurn =>
-              Boolean(item) &&
-              typeof item === 'object' &&
-              ((item as ChatTurn).role === 'user' || (item as ChatTurn).role === 'yuki') &&
-              typeof (item as ChatTurn).content === 'string',
-          )
-          .slice(-20)
-      : [];
-
-    const result = await generateYukiReply({
-      message,
-      history,
+    const result = await runBrain(request, {
       apiKey: process.env.GEMINI_API_KEY,
-      model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      model: process.env.GEMINI_MODEL,
     });
-
-    send(200, result);
+    send(res, 200, result);
   } catch (err) {
     console.error('[Animate /api/chat] Error:', err);
-    const errorMessage =
-      err instanceof Error ? err.message : 'Something went wrong talking to Yuki.';
-    send(500, { error: errorMessage });
+    send(res, 500, { error: err instanceof Error ? err.message : 'Something went wrong.' });
   }
 }
