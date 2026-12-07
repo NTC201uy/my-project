@@ -895,6 +895,7 @@ export function useAnimateCore() {
       return;
     }
     try {
+      setYukiEyesOn(false);
       const v = await vlmRef.current!.startCamera('user');
       setVideoElement(v);
     } catch (err) {
@@ -919,12 +920,70 @@ export function useAnimateCore() {
       return;
     }
     try {
+      setYukiEyesOn(false);
       const v = await vlmRef.current!.startScreen();
       setVideoElement(v);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Screen share cancelled or unsupported.');
     }
   }, []);
+
+  const handleYukiEyeCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
+    setYukiEyeCanvas(canvas);
+    if (canvas && vlmRef.current && vlmRef.current.getSource() !== 'camera' && vlmRef.current.getSource() !== 'screen') {
+      vlmRef.current.startCanvasStream(canvas, 'yuki_eyes');
+    } else if (!canvas && vlmRef.current?.getSource() === 'yuki_eyes') {
+      vlmRef.current.stopMedia();
+    }
+  }, []);
+
+  const toggleYukiEyes = useCallback(() => {
+    setError(null);
+    if (!yukiRef.current.connected) {
+      setError('Connect Yuki via MCP first so she can see through her 3D first-person eyes!');
+      return;
+    }
+    setYukiEyesOn((prev) => {
+      const next = !prev;
+      if (next) {
+        setVideoElement(null);
+        if (vlmRef.current?.getSource() === 'camera' || vlmRef.current?.getSource() === 'screen') {
+          vlmRef.current.stopMedia();
+        }
+      } else if (vlmRef.current?.getSource() === 'yuki_eyes') {
+        vlmRef.current.stopMedia();
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleYukiFreeWill = useCallback(() => {
+    setSettings((prev) => ({ ...prev, yukiFreeWill: !prev.yukiFreeWill }));
+  }, [setSettings]);
+
+  /** Gives Yuki a live snapshot of what she currently sees and invites her to explore & react on her own! */
+  const letYukiSeeAndExploreNow = useCallback(async () => {
+    if (!yukiRef.current.connected) {
+      setError('Connect Yuki via MCP first so she can see and explore!');
+      return;
+    }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setError(null);
+    try {
+      if (vlmRef.current && vlmRef.current.getSource() !== 'none') {
+        await vlmRef.current.triggerStreamingPassNow('steady_motion');
+      }
+      await askYukiViaMcp(
+        'Look around right now using your eyes and live vision feed! Tell us what you see in 1–2 sentences and walk wherever you feel like exploring on your own.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reach Yuki for sight check.');
+    } finally {
+      busyRef.current = false;
+      lastActivityRef.current = Date.now();
+    }
+  }, [askYukiViaMcp]);
 
   const connectYukiMcp = useCallback(
     async (opts?: { url?: string; token?: string; name?: string; tool?: string }) => {
@@ -954,7 +1013,10 @@ export function useAnimateCore() {
       if (st.connected) {
         spatialAudio.playChime(587.33);
         commandAvatarEmote('wave');
-        pushMsg('system', `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name})`, {
+        if (vlmRef.current?.getSource() === 'none') {
+          setYukiEyesOn(true);
+        }
+        pushMsg('system', `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name}) · Free Will & 3D Eyes armed`, {
           twoAi: true,
         });
       }
@@ -1198,6 +1260,8 @@ export function useAnimateCore() {
     vision,
     streamTimeline,
     videoElement,
+    yukiEyesOn,
+    yukiEyeCanvas,
     yukiStatus,
     liveState,
     liveDetail,
@@ -1232,6 +1296,10 @@ export function useAnimateCore() {
     toggleCamera,
     flipCamera,
     toggleScreen,
+    toggleYukiEyes,
+    handleYukiEyeCanvas,
+    toggleYukiFreeWill,
+    letYukiSeeAndExploreNow,
     connectYukiMcp,
     startYukiOAuthSignIn,
     disconnectYukiMcp,
