@@ -224,6 +224,14 @@ export function AtmosphereAndBloom({
 }) {
   const meta = WEATHER_META[weather];
   const matRef = useRef<THREE.ShaderMaterial>(null);
+  const targets = useMemo(
+    () => ({
+      top: new THREE.Color(meta.topColor),
+      mid: new THREE.Color(meta.midColor),
+      horizon: new THREE.Color(meta.horizonColor),
+    }),
+    [meta.topColor, meta.midColor, meta.horizonColor],
+  );
   const uniforms = useMemo(
     () => ({
       uTime: { value: 0 },
@@ -238,9 +246,9 @@ export function AtmosphereAndBloom({
   useFrame((_, delta) => {
     if (!matRef.current) return;
     matRef.current.uniforms.uTime.value += delta;
-    matRef.current.uniforms.uTop.value.lerp(new THREE.Color(meta.topColor), 0.04);
-    matRef.current.uniforms.uMid.value.lerp(new THREE.Color(meta.midColor), 0.04);
-    matRef.current.uniforms.uHorizon.value.lerp(new THREE.Color(meta.horizonColor), 0.04);
+    matRef.current.uniforms.uTop.value.lerp(targets.top, 0.04);
+    matRef.current.uniforms.uMid.value.lerp(targets.mid, 0.04);
+    matRef.current.uniforms.uHorizon.value.lerp(targets.horizon, 0.04);
   });
 
   return (

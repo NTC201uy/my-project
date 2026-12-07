@@ -15,6 +15,23 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL('./dist', import.meta.url)),
     emptyOutDir: true,
-    chunkSizeWarningLimit: 2000,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@google/genai')) return 'vendor-genai';
+          if (id.includes('@pixiv/three-vrm')) return 'vendor-vrm';
+          if (id.includes('postprocessing') || id.includes('@react-three/postprocessing')) {
+            return 'vendor-postfx';
+          }
+          if (id.includes('@react-three/drei') || id.includes('@react-three/fiber')) {
+            return 'vendor-r3f';
+          }
+          if (id.includes('/three/')) return 'vendor-three';
+          return undefined;
+        },
+      },
+    },
   },
 });

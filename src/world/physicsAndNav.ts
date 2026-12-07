@@ -178,18 +178,22 @@ export function commandToggleGrab(holder: 'yuki' | 'zohar'): void {
   }
 }
 
+const _holdTarget = new THREE.Vector3();
+
 export function stepPhysicsArtifacts(dt: number): void {
   const stepDt = Math.min(dt, 0.04);
   for (const p of physicsArtifacts) {
     if (p.heldBy === 'yuki') {
       const hx = liveCoords.yukiPos.x + Math.sin(liveCoords.yukiYaw) * 0.56;
       const hz = liveCoords.yukiPos.z + Math.cos(liveCoords.yukiYaw) * 0.56;
-      p.pos.lerp(new THREE.Vector3(hx, liveCoords.yukiPos.y + 1.05, hz), 0.35);
+      _holdTarget.set(hx, liveCoords.yukiPos.y + 1.05, hz);
+      p.pos.lerp(_holdTarget, 0.35);
       p.vel.set(0, 0, 0);
       continue;
     }
     if (p.heldBy === 'zohar') {
-      p.pos.lerp(new THREE.Vector3(liveCoords.zoharPos.x, liveCoords.zoharPos.y - 0.6, liveCoords.zoharPos.z), 0.3);
+      _holdTarget.set(liveCoords.zoharPos.x, liveCoords.zoharPos.y - 0.6, liveCoords.zoharPos.z);
+      p.pos.lerp(_holdTarget, 0.3);
       p.vel.set(0, 0, 0);
       continue;
     }

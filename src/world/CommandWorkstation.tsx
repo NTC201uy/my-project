@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { VisionTelemetry } from '../vision/streamingVlmEngine';
@@ -15,7 +15,7 @@ interface CommandWorkstationProps {
   memoryCount: number;
 }
 
-export default function CommandWorkstation({
+const CommandWorkstation = memo(function CommandWorkstation({
   videoElement,
   vision,
   liveConnected,
@@ -44,8 +44,8 @@ export default function CommandWorkstation({
 
   const leftCanvas = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 320;
+    c.width = 384;
+    c.height = 240;
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return { c, tex };
@@ -53,8 +53,8 @@ export default function CommandWorkstation({
 
   const rightCanvas = useMemo(() => {
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 320;
+    c.width = 384;
+    c.height = 240;
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return { c, tex };
@@ -84,13 +84,15 @@ export default function CommandWorkstation({
     if (fan2.current) fan2.current.rotation.z -= delta * fSpd;
     if (fan3.current) fan3.current.rotation.z -= delta * fSpd;
 
-    if (t - lastDraw.current < 0.32) return;
+    if (t - lastDraw.current < 0.48) return;
     lastDraw.current = t;
     fpsHist.current = [...fpsHist.current.slice(1), gpuMetrics.fps];
 
     // Left Monitor: Real GPU FPS + 8 FPS StreamingVLM Vision Telemetry
     const g = leftCanvas.c.getContext('2d');
     if (g) {
+      g.save();
+      g.scale(0.75, 0.75);
       g.fillStyle = '#060a18';
       g.fillRect(0, 0, 512, 320);
       g.strokeStyle = 'rgba(56,189,248,0.28)';
@@ -117,13 +119,11 @@ export default function CommandWorkstation({
         170,
       );
 
-      // Motion bar
       g.fillStyle = '#1e293b';
       g.fillRect(24, 186, 464, 12);
       g.fillStyle = vision.eventType === 'scene_cut' ? '#fb7185' : '#38bdf8';
       g.fillRect(24, 186, Math.round(464 * vision.motionScore), 12);
 
-      // FPS Sparkline
       g.strokeStyle = fpsCol;
       g.lineWidth = 3;
       g.beginPath();
@@ -134,12 +134,15 @@ export default function CommandWorkstation({
         else g.lineTo(x, y);
       });
       g.stroke();
+      g.restore();
       leftCanvas.tex.needsUpdate = true;
     }
 
     // Right Monitor: Honest 1-AI vs 2-AI MCP Portal + Evolution Counter
     const r = rightCanvas.c.getContext('2d');
     if (r) {
+      r.save();
+      r.scale(0.75, 0.75);
       r.fillStyle = '#08071a';
       r.fillRect(0, 0, 512, 320);
       r.strokeStyle = yukiConnected ? 'rgba(52,211,153,0.45)' : 'rgba(232,121,249,0.28)';
@@ -176,6 +179,7 @@ export default function CommandWorkstation({
         r.fillStyle = yukiConnected ? (i % 2 === 0 ? '#34d399' : '#38bdf8') : '#818cf8';
         r.fillRect(24 + i * 16.5, 290 - h, 10, h);
       }
+      r.restore();
       rightCanvas.tex.needsUpdate = true;
     }
 
@@ -347,4 +351,6 @@ export default function CommandWorkstation({
       </mesh>
     </group>
   );
-}
+});
+
+export default CommandWorkstation;

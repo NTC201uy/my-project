@@ -43,29 +43,35 @@ export interface TierConfig {
   pillarCount: number;
 }
 
+function isMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 1;
+}
+
 export function configForTier(tier: ActiveQualityTier): TierConfig {
-  const maxDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+  const mobile = isMobileDevice();
+  const maxDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2) : 1;
   if (tier === 'ultra') {
     return {
       dpr: maxDpr,
       shadows: true,
-      contactShadows: true,
+      contactShadows: !mobile,
       bloom: true,
-      reflectorRes: 512,
-      starCount: 2200,
-      sparkleCount: 60,
+      reflectorRes: mobile ? 256 : 512,
+      starCount: mobile ? 1400 : 2200,
+      sparkleCount: mobile ? 36 : 60,
       pillarCount: 24,
     };
   }
   if (tier === 'balanced') {
     return {
-      dpr: Math.min(maxDpr, 1.35),
-      shadows: true,
+      dpr: Math.min(maxDpr, mobile ? 1.15 : 1.35),
+      shadows: !mobile,
       contactShadows: false,
       bloom: true,
-      reflectorRes: 256,
-      starCount: 1100,
-      sparkleCount: 30,
+      reflectorRes: mobile ? 128 : 256,
+      starCount: mobile ? 750 : 1100,
+      sparkleCount: mobile ? 18 : 30,
       pillarCount: 16,
     };
   }

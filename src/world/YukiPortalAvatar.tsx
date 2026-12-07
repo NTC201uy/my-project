@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import { forwardRef, memo, useEffect, useRef, useState } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -90,6 +90,11 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
   const fwd = useRef(new THREE.Vector3());
   const right = useRef(new THREE.Vector3());
   const dir = useRef(new THREE.Vector3());
+  const materializeScale = useRef(connected ? 1 : 0.05);
+
+  useEffect(() => {
+    if (connected) materializeScale.current = 0.05;
+  }, [connected]);
 
   useEffect(() => {
     if (!vrmUrl || !connected) {
@@ -125,6 +130,14 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     if (!connected) return;
     const root = localRef.current;
     if (!root) return;
+
+    // Smooth zero-hitch materialization when Yuki arrives via MCP!
+    if (materializeScale.current < 0.999) {
+      materializeScale.current += (1 - materializeScale.current) * Math.min(1, dt * 6.5);
+      if (pelvis.current) pelvis.current.scale.setScalar(materializeScale.current);
+    } else if (pelvis.current && pelvis.current.scale.x !== 1) {
+      pelvis.current.scale.setScalar(1);
+    }
 
     if (avatarAutonomy.activeEmote !== 'idle' && performance.now() > avatarAutonomy.emoteUntil) {
       avatarAutonomy.activeEmote = 'idle';
@@ -433,4 +446,4 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
   );
 });
 
-export default YukiPortalAvatar;
+export default memo(YukiPortalAvatar);
