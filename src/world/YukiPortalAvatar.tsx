@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { edgePresence } from '../newtech/edgePresence';
 import { spatialAudio } from '../vision/audioPipeline';
 import {
   avatarAutonomy,
@@ -250,7 +251,13 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       pelvis.current.rotation.x += ((moving ? 0.15 * mag : 0) - pelvis.current.rotation.x) * 0.16;
     }
     if (torso.current) torso.current.scale.set(1 + Math.sin(t * 2.1) * 0.014, 1, 1 + Math.sin(t * 2.1) * 0.014);
-    if (head.current) head.current.rotation.z += ((thinking ? Math.sin(t * 2.4) * 0.12 : speaking ? Math.sin(t * 3.8) * 0.045 : Math.sin(t * 0.7) * 0.02) - head.current.rotation.z) * 0.1;
+    if (head.current) {
+      const targetHeadY = edgePresence.active ? edgePresence.gazeX * 0.45 : 0;
+      const targetHeadX = edgePresence.active ? -edgePresence.gazeY * 0.28 : 0;
+      head.current.rotation.y += (targetHeadY - head.current.rotation.y) * 0.12;
+      head.current.rotation.x += (targetHeadX - head.current.rotation.x) * 0.12;
+      head.current.rotation.z += ((thinking ? Math.sin(t * 2.4) * 0.12 : speaking ? Math.sin(t * 3.8) * 0.045 : Math.sin(t * 0.7) * 0.02) - head.current.rotation.z) * 0.1;
+    }
     if (mouth.current) mouth.current.scale.set(1.2, 0.22 + mouthOpen * 1.15, 0.7);
     const blink = t % 4.1 < 0.12 ? 0.08 : 1;
     if (lEye.current) lEye.current.scale.y = blink;

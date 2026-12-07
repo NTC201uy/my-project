@@ -10,6 +10,23 @@ import type {
 import { runZoharBrain } from '../../shared/zoharBrain';
 import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
 import { yukiMcp, type YukiMcpStatus } from '../mcp';
+import {
+  completeMcpOAuthIfPresent,
+  loadSavedOAuthToken,
+  refreshMcpOAuthToken,
+  saveOAuthToken,
+  startMcpOAuthFlow,
+  YUKI_DEFAULT_MCP_URL,
+} from '../mcp/mcpOAuth';
+import {
+  AutonomousHeartbeatWorker,
+  requestOsNotifications,
+  sendOsNotification,
+} from '../newtech/autonomousWorker';
+import { EdgePresenceTracker } from '../newtech/edgePresence';
+import { semanticMemory, type MemorySearchHit } from '../newtech/semanticMemory';
+import { WakeWordEngine } from '../newtech/wakeWordEngine';
+import { INITIAL_HW_CAPS, probeNextGenHardware, type HardwareCapabilities } from '../newtech/webgpuAndXr';
 import { UE5PixelStreamClient, type Ue5StreamState } from '../streaming/ue5Bridge';
 import { LiveAudioPlayer, MicStreamer, spatialAudio } from '../vision/audioPipeline';
 import { ZoharLiveSession, type LiveState } from '../vision/liveVoiceSession';
@@ -47,6 +64,9 @@ export interface AnimateSettings {
   browserVoice: boolean;
   talkFirst: boolean;
   idleMinutes: number;
+  edgeGazeTracking: boolean;
+  wakeWordOn: boolean;
+  backgroundHeartbeat: boolean;
   ue5SignallingUrl: string;
 }
 
@@ -57,7 +77,7 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   visionFps: 4,
   streamAutoReact: true,
   gpuVlmUrl: '',
-  yukiMcpUrl: '',
+  yukiMcpUrl: YUKI_DEFAULT_MCP_URL,
   yukiMcpToken: '',
   yukiMcpName: 'Yuki',
   yukiMcpTool: '',
@@ -67,6 +87,9 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   browserVoice: false,
   talkFirst: true,
   idleMinutes: 3,
+  edgeGazeTracking: true,
+  wakeWordOn: false,
+  backgroundHeartbeat: false,
   ue5SignallingUrl: '',
 };
 
@@ -157,6 +180,13 @@ export function useAnimateCore() {
   const [ue5Stream, setUe5Stream] = useState<MediaStream | null>(null);
   const [vrmUrl, setVrmUrl] = useState<string | null>(null);
   const [vrmName, setVrmName] = useState<string | null>(null);
+  const [hwCaps, setHwCaps] = useState<HardwareCapabilities>(INITIAL_HW_CAPS);
+  const [wakeStatus, setWakeStatus] = useState('Wake word off');
+  const [vectorCount, setVectorCount] = useState(0);
+  const [lastRagHits, setLastRagHits] = useState<MemorySearchHit[]>([]);
+  const [notifPerm, setNotifPerm] = useState<string>(
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  );
 
   const settingsRef = useRef(settings);
   const messagesRef = useRef(messages);
@@ -174,6 +204,9 @@ export function useAnimateCore() {
   const micRef = useRef<MicStreamer | null>(null);
   const liveSessionRef = useRef<ZoharLiveSession | null>(null);
   const ue5Ref = useRef<UE5PixelStreamClient | null>(null);
+  const edgeTrackerRef = useRef<EdgePresenceTracker | null>(null);
+  const wakeRef = useRef<WakeWordEngine | null>(null);
+  const heartbeatRef = useRef<AutonomousHeartbeatWorker | null>(null);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -213,6 +246,9 @@ export function useAnimateCore() {
       onRemoteStream: (s) => setUe5Stream(s),
     });
   }
+  if (!edgeTrackerRef.current && typeof window !== 'undefined') edgeTrackerRef.current = new EdgePresenceTracker();
+  if (!wakeRef.current && typeof window !== 'undefined') wakeRef.current = new WakeWordEngine();
+  if (!heartbeatRef.current && typeof window !== 'undefined') heartbeatRef.current = new AutonomousHeartbeatWorker();
 
   const pushMsg = useCallback(
     (
@@ -289,7 +325,16 @@ export function useAnimateCore() {
         },
         settingsRef.current,
       );
-      if (res.memory) setMemory(res.memory);
+      if (res.memory) {
+        setMemory(res.memory);
+        // Index every extracted memory into the Semantic Vector RAG IndexedDB store!
+        void Promise.all(
+          res.memory.map((note) => semanticMemory.upsert(note, settingsRef.current.geminiKey)),
+        ).then(async () => {
+          const all = await semanticMemory.loadAll();
+          setVectorCount(all.length);
+        });
+      }
       const newProps = res.proposals ?? [];
       if (newProps.length > 0) {
         const merged = [...proposalsRef.current];
@@ -556,6 +601,14 @@ export function useAnimateCore() {
 
       try {
         const frames = vlmRef.current?.getTemporalBurst(4);
+        // Semantic Vector RAG retrieval: fetch the most relevant long-term memories by cosine similarity!
+        const ragHits = await semanticMemory.search(text, 6, settingsRef.current.geminiKey);
+        setLastRagHits(ragHits);
+        const contextualMemory =
+          ragHits.length > 0
+            ? Array.from(new Set([...ragHits.map((h) => h.record.text), ...memoryRef.current.slice(-6)]))
+            : memoryRef.current;
+
         const talkOnlyToYuki =
           yukiRef.current.connected && /\byuki\b/i.test(text) && !/\bzohar\b/i.test(text);
 
@@ -567,7 +620,7 @@ export function useAnimateCore() {
             {
               action: 'chat',
               history: messagesRef.current.slice(-24),
-              memory: memoryRef.current,
+              memory: contextualMemory,
               activeUpgrades: activeUpgradesList(),
               visionFrames: frames && frames.length > 0 ? frames : undefined,
               streamTimeline: timelineRef.current,
@@ -790,9 +843,19 @@ export function useAnimateCore() {
 
   const connectYukiMcp = useCallback(
     async (opts?: { url?: string; token?: string; name?: string; tool?: string }) => {
+      let token = opts?.token ?? settingsRef.current.yukiMcpToken;
+      // Auto-use saved OAuth 2.1 token (and refresh silently if expired!)
+      if (!token) {
+        let bundle = loadSavedOAuthToken();
+        if (bundle && bundle.expiresAt && Date.now() > bundle.expiresAt - 60_000) {
+          bundle = (await refreshMcpOAuthToken(bundle)) ?? bundle;
+        }
+        if (bundle?.accessToken) token = bundle.accessToken;
+      }
+
       const st = await yukiMcp.connect({
-        url: opts?.url ?? settingsRef.current.yukiMcpUrl,
-        token: opts?.token ?? settingsRef.current.yukiMcpToken,
+        url: opts?.url ?? (settingsRef.current.yukiMcpUrl || YUKI_DEFAULT_MCP_URL),
+        token,
         preferredName: opts?.name ?? settingsRef.current.yukiMcpName,
         preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
       });
@@ -809,10 +872,133 @@ export function useAnimateCore() {
     [pushMsg],
   );
 
+  const startYukiOAuthSignIn = useCallback(async () => {
+    setError(null);
+    try {
+      const targetUrl = settingsRef.current.yukiMcpUrl.trim() || YUKI_DEFAULT_MCP_URL;
+      await startMcpOAuthFlow(targetUrl, settingsRef.current.yukiMcpName || 'Yuki');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OAuth 2.1 sign-in failed.');
+    }
+  }, []);
+
   const disconnectYukiMcp = useCallback(() => {
+    saveOAuthToken(null);
     yukiMcp.disconnect();
     setYukiStatus(yukiMcp.getStatus());
   }, []);
+
+  // Boot: probe WebGPU/WebXR hardware, load Vector RAG count, and complete OAuth 2.1 callback if returning from Animates.ai!
+  useEffect(() => {
+    void probeNextGenHardware().then(setHwCaps);
+    void semanticMemory.loadAll().then((all) => setVectorCount(all.length));
+
+    void completeMcpOAuthIfPresent()
+      .then(async (res) => {
+        if (!res) return;
+        setSettings((p) => ({
+          ...p,
+          yukiMcpUrl: res.mcpUrl,
+          yukiMcpName: res.companionName,
+          yukiMcpToken: res.bundle.accessToken,
+        }));
+        await connectYukiMcp({
+          url: res.mcpUrl,
+          token: res.bundle.accessToken,
+          name: res.companionName,
+        });
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'OAuth callback failed.');
+      });
+  }, [connectYukiMcp, setSettings]);
+
+  // On-device 15 FPS Edge Gaze Tracking & Hand-Wave Gesture Engine when webcam is on
+  useEffect(() => {
+    const tracker = edgeTrackerRef.current;
+    if (!tracker) return;
+    if (vision.source === 'camera' && settings.edgeGazeTracking) {
+      tracker.start({
+        getVideo: () => vlmRef.current?.getVideoElement() ?? null,
+        onWaveGesture: () => {
+          spatialAudio.playChime(740);
+          commandAvatarEmote('wave', 4);
+          setEvolutionBanner('Wave gesture detected — waving back!');
+          window.setTimeout(() => setEvolutionBanner(null), 3500);
+        },
+      });
+    } else {
+      tracker.stop();
+    }
+    return () => tracker.stop();
+  }, [vision.source, settings.edgeGazeTracking]);
+
+  // Hands-free Wake Word Engine ("Hey Zohar" / "Hey Yuki")
+  useEffect(() => {
+    const wake = wakeRef.current;
+    if (!wake) return;
+    if (settings.wakeWordOn) {
+      wake.start(
+        (target, spoken) => {
+          spatialAudio.playChime(680);
+          const prompt = target === 'yuki' ? `Yuki, ${spoken}` : spoken;
+          void sendMessage(prompt);
+        },
+        (st) => setWakeStatus(st),
+      );
+    } else {
+      wake.stop();
+      setWakeStatus('Wake word off');
+    }
+    return () => wake.stop();
+  }, [settings.wakeWordOn, sendMessage]);
+
+  // Unthrottled Web Worker Autonomous Heartbeat + Real OS Push Notifications
+  useEffect(() => {
+    const hb = heartbeatRef.current;
+    if (!hb) return;
+    if (settings.backgroundHeartbeat) {
+      hb.start(Math.max(45_000, settings.idleMinutes * 60_000), () => {
+        if (busyRef.current || twoAiRef.current) return;
+        const quietMs = Date.now() - lastActivityRef.current;
+        if (quietMs < settingsRef.current.idleMinutes * 60_000 * 0.8) return;
+
+        if (vlmRef.current?.getSource() !== 'none') {
+          void reactToStreamBurst('background_watch');
+          sendOsNotification('Animate · Live Vision', 'Zohar noticed activity on your stream!');
+        } else {
+          sendOsNotification(
+            yukiRef.current.connected ? `Animate · Zohar & ${yukiRef.current.name}` : 'Animate · Zohar',
+            'Still here in the observatory whenever you want to build or go live!',
+          );
+        }
+      });
+    } else {
+      hb.stop();
+    }
+    return () => hb.stop();
+  }, [settings.backgroundHeartbeat, settings.idleMinutes, reactToStreamBurst]);
+
+  const enableOsNotifications = useCallback(async () => {
+    const perm = await requestOsNotifications();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      setSettings((p) => ({ ...p, backgroundHeartbeat: true }));
+    }
+  }, [setSettings]);
+
+  const searchVectorMemories = useCallback(async (query: string) => {
+    const hits = await semanticMemory.search(query, 8, settingsRef.current.geminiKey);
+    setLastRagHits(hits);
+    return hits;
+  }, []);
+
+  const clearAllMemory = useCallback(() => {
+    setMemory([]);
+    setLastRagHits([]);
+    setVectorCount(0);
+    void semanticMemory.clear();
+  }, [setMemory]);
 
   const connectGpuVlm = useCallback((url?: string) => {
     vlmRef.current?.connectGpuVlm(url ?? settingsRef.current.gpuVlmUrl);
@@ -875,6 +1061,9 @@ export function useAnimateCore() {
       micRef.current?.stop();
       liveSessionRef.current?.disconnect();
       ue5Ref.current?.disconnect();
+      edgeTrackerRef.current?.stop();
+      wakeRef.current?.stop();
+      heartbeatRef.current?.stop();
       playerRef.current?.dispose();
     };
   }, []);
@@ -906,6 +1095,11 @@ export function useAnimateCore() {
     ue5Stream,
     vrmUrl,
     vrmName,
+    hwCaps,
+    wakeStatus,
+    vectorCount,
+    lastRagHits,
+    notifPerm,
     sendMessage,
     startTwoAiDialogue,
     reactToStreamBurst,
@@ -917,6 +1111,7 @@ export function useAnimateCore() {
     flipCamera,
     toggleScreen,
     connectYukiMcp,
+    startYukiOAuthSignIn,
     disconnectYukiMcp,
     connectGpuVlm,
     disconnectGpuVlm,
@@ -924,6 +1119,9 @@ export function useAnimateCore() {
     disconnectUe5,
     toggleSpatialAudio,
     cycleWeather,
+    enableOsNotifications,
+    searchVectorMemories,
+    clearAllMemory,
     loadVrm,
     clearVrm,
     clearChat,

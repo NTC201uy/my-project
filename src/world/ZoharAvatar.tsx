@@ -2,6 +2,7 @@ import { forwardRef, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
+import { edgePresence } from '../newtech/edgePresence';
 import { gameInput, liveCoords } from './physicsAndNav';
 
 interface ZoharAvatarProps {
@@ -118,8 +119,11 @@ const ZoharAvatar = forwardRef<THREE.Group, ZoharAvatarProps>(function ZoharAvat
       root.position.y = 1.55 + Math.sin(t * 1.7) * 0.09;
     }
 
-    const lookYaw = watchingVision ? -2.4 : yukiConnected ? 0.85 : 0.2;
-    root.rotation.y += (lookYaw - root.rotation.y) * 0.06;
+    const gazeYawOffset = edgePresence.active ? edgePresence.gazeX * 0.55 : 0;
+    const gazePitchOffset = edgePresence.active ? -edgePresence.gazeY * 0.35 : 0;
+    const lookYaw = (watchingVision ? -2.4 : yukiConnected ? 0.85 : 0.2) + gazeYawOffset;
+    root.rotation.y += (lookYaw - root.rotation.y) * 0.08;
+    root.rotation.x += (gazePitchOffset - root.rotation.x) * 0.08;
     liveCoords.zoharPos.copy(root.position);
   });
 
