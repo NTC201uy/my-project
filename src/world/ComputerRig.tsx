@@ -233,10 +233,13 @@ export default function ComputerRig({
         <boxGeometry args={[4.4, 0.09, 1.45]} />
         <meshStandardMaterial color="#11162b" roughness={0.28} metalness={0.78} />
       </mesh>
-      {/* Glowing front edge trim */}
+      {/* Glowing front edge trim (HDR bloom) */}
       <mesh position={[0, 0.86, 0.73]}>
         <boxGeometry args={[4.38, 0.024, 0.015]} />
-        <meshBasicMaterial color={hasLiveVideo ? '#38bdf8' : '#a855f7'} />
+        <meshBasicMaterial
+          color={hasLiveVideo ? [0.5, 2.1, 3.2] : [2.2, 0.9, 3.0]}
+          toneMapped={false}
+        />
       </mesh>
 
       {/* Sculpted Desk Legs */}
@@ -269,10 +272,13 @@ export default function ComputerRig({
           <boxGeometry args={[0.24, 0.42, 0.1]} />
           <meshStandardMaterial color="#1e293b" metalness={0.8} roughness={0.25} />
         </mesh>
-        {/* Top live status bar */}
+        {/* Top live status bar (HDR bloom) */}
         <mesh position={[0, 0.725, 0.01]}>
           <boxGeometry args={[1.8, 0.022, 0.02]} />
-          <meshBasicMaterial color={hasLiveVideo ? '#fb7185' : liveConnected ? '#38bdf8' : '#818cf8'} />
+          <meshBasicMaterial
+            color={hasLiveVideo ? [3.0, 0.7, 1.1] : liveConnected ? [0.5, 2.2, 3.2] : [1.3, 1.4, 3.0]}
+            toneMapped={false}
+          />
         </mesh>
       </group>
 
@@ -332,7 +338,7 @@ export default function ComputerRig({
             roughness={0.2}
           />
         </mesh>
-        {/* 3 Spinning Illuminated Cooling Fans on front panel */}
+        {/* 3 Spinning Illuminated Cooling Fans on front panel (HDR bloom) */}
         {[-0.26, 0, 0.26].map((y, idx) => (
           <mesh
             key={idx}
@@ -340,7 +346,10 @@ export default function ComputerRig({
             position={[0, y, 0.438]}
           >
             <torusGeometry args={[0.1, 0.022, 8, 6]} />
-            <meshBasicMaterial color={gpuMetrics.boostActive ? '#34d399' : '#38bdf8'} />
+            <meshBasicMaterial
+              color={gpuMetrics.boostActive ? [0.6, 2.6, 1.7] : [0.5, 2.1, 3.2]}
+              toneMapped={false}
+            />
           </mesh>
         ))}
         {/* Vertical RGB accent pillar inside tower */}

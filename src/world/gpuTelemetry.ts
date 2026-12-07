@@ -35,6 +35,8 @@ export interface TierConfig {
   dpr: number;
   shadows: boolean;
   contactShadows: boolean;
+  bloom: boolean;
+  reflectorRes: number;
   starCount: number;
   sparkleCount: number;
   pillarCount: number;
@@ -47,6 +49,8 @@ export function configForTier(tier: ActiveQualityTier): TierConfig {
       dpr: maxDeviceDpr,
       shadows: true,
       contactShadows: true,
+      bloom: true,
+      reflectorRes: 512,
       starCount: 2400,
       sparkleCount: 64,
       pillarCount: 24,
@@ -57,16 +61,20 @@ export function configForTier(tier: ActiveQualityTier): TierConfig {
       dpr: Math.min(maxDeviceDpr, 1.35),
       shadows: true,
       contactShadows: false,
+      bloom: true,
+      reflectorRes: 256,
       starCount: 1200,
       sparkleCount: 32,
       pillarCount: 16,
     };
   }
-  // Max FPS Boost tier: cuts pixel fill rate + shadow passes dramatically
+  // Max FPS Boost tier: disables post-processing & planar reflections for maximum speed
   return {
     dpr: 0.85,
     shadows: false,
     contactShadows: false,
+    bloom: false,
+    reflectorRes: 0,
     starCount: 450,
     sparkleCount: 12,
     pillarCount: 12,
