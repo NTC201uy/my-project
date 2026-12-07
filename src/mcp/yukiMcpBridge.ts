@@ -151,7 +151,9 @@ export class YukiMcpBridge {
     }
 
     if (response.status === 401 || response.status === 403) {
-      throw new Error('Yuki MCP server rejected auth (401/403). Add a Bearer token in Settings.');
+      throw new Error(
+        'Yuki MCP requires OAuth 2.1 sign-in (scopes: mcp:connect:yuki mcp:ask mcp:say). Click "Sign in with Animates.ai (OAuth 2.1)" or paste a Bearer token.',
+      );
     }
     if (!response.ok) {
       throw new Error(`Yuki MCP ${method} failed (HTTP ${response.status}).`);
