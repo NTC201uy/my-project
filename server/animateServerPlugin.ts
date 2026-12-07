@@ -5,7 +5,7 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import { loadEnv, type Connect, type Plugin } from 'vite';
 import type { ConversationTurn, EvolutionProposal } from '../shared/types';
 import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain';
-import { DEFAULT_LIVE_MODEL } from '../shared/zoharPersona';
+import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../shared/zoharPersona';
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -50,7 +50,191 @@ function attachRoutes(
       res.end();
       return;
     }
-    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true });
+    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true, vlmStream: true });
+  });
+
+  // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
+  middlewares.use('/api/vlm-stream', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'Use POST /api/vlm-stream.' });
+      return;
+    }
+    void (async () => {
+      const writeSse = (event: Record<string, unknown>) => {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      };
+      try {
+        const body = (await readJsonBody(req)) as {
+          provider?: 'gemini' | 'openai_compat';
+          endpointUrl?: string;
+          apiKey?: string;
+          model?: string;
+          frames?: string[];
+          timeline?: string[];
+          sourceLabel?: string;
+          yukiContext?: string;
+        };
+        const frames = Array.isArray(body.frames)
+          ? body.frames.filter((f): f is string => typeof f === 'string' && f.length > 20).slice(-6)
+          : [];
+        if (frames.length === 0) {
+          sendJson(res, 400, { error: 'At least one video frame is required.' });
+          return;
+        }
+        const timeline = Array.isArray(body.timeline)
+          ? body.timeline.filter((s): s is string => typeof s === 'string').slice(-8)
+          : [];
+        const sourceLabel = typeof body.sourceLabel === 'string' ? body.sourceLabel : 'live video';
+        const recent = timeline.slice(-5).map((t) => `- ${t}`).join('\n') || '(stream just started)';
+        const prompt = [
+          `Live continuous video feed (${frames.length} chronological frames from an 8 FPS ring buffer, source: ${sourceLabel}).`,
+          body.yukiContext ? `Observer spatial context: ${body.yukiContext}` : '',
+          `Previous observations:\n${recent}`,
+          'In ONE vivid, ultra-concise real-time sentence (<22 words), describe what is actively happening, moving, or visible right now across these frames. Focus on motion, objects, people, screen content, or changes. No preamble, no markdown.',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+
+        const t0 = Date.now();
+        const env = getEnv();
+
+        if (body.provider === 'openai_compat' && body.endpointUrl && /^https?:\/\//i.test(body.endpointUrl)) {
+          const endpoint = body.endpointUrl.trim();
+          const model = body.model?.trim() || 'Qwen/Qwen2.5-VL-7B-Instruct';
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          const apiKey = (body.apiKey || env.VLM_API_KEY || process.env.VLM_API_KEY || '').trim();
+          if (apiKey && apiKey !== 'EMPTY') headers.Authorization = `Bearer ${apiKey}`;
+
+          const content = [
+            ...frames.map((b64) => ({
+              type: 'image_url',
+              image_url: { url: `data:image/jpeg;base64,${b64}` },
+            })),
+            { type: 'text', text: prompt },
+          ];
+          const upstream = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model,
+              stream: true,
+              temperature: 0.45,
+              max_tokens: 90,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are a real-time StreamingVLM perception engine. Output one crisp, grounded, live sentence describing the temporal action across the video frames.',
+                },
+                { role: 'user', content },
+              ],
+            }),
+          });
+          if (!upstream.ok || !upstream.body) {
+            const errText = await upstream.text().catch(() => '');
+            writeSse({ type: 'error', error: `Upstream VLM HTTP ${upstream.status}: ${errText.slice(0, 180)}` });
+            res.end();
+            return;
+          }
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let full = '';
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(payload) as {
+                  choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+                };
+                const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? '';
+                if (delta) {
+                  full += delta;
+                  writeSse({ type: 'delta', text: delta, full });
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+          }
+          writeSse({
+            type: 'done',
+            full: full.trim(),
+            latencyMs: Date.now() - t0,
+            backend: `StreamingVLM (${model})`,
+          });
+          res.end();
+          return;
+        }
+
+        const geminiKey = (body.apiKey || env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+        if (!geminiKey) {
+          writeSse({
+            type: 'error',
+            error: 'No Streaming VLM API key configured. Add a Gemini key or OpenAI-compatible VLM endpoint in Settings -> 8 FPS VLM.',
+          });
+          res.end();
+          return;
+        }
+        const model = body.model?.trim() || env.GEMINI_MODEL || process.env.GEMINI_MODEL || DEFAULT_TEXT_MODEL;
+        const ai = new GoogleGenAI({ apiKey: geminiKey });
+        const parts = [
+          ...frames.map((data) => ({ inlineData: { mimeType: 'image/jpeg', data } })),
+          { text: prompt },
+        ];
+        const stream = await ai.models.generateContentStream({
+          model,
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction:
+              'You are Animate’s real-time StreamingVLM vision cortex. Describe live motion and visual details across chronological video frames in one crisp sentence (<22 words).',
+            temperature: 0.45,
+            maxOutputTokens: 90,
+          },
+        });
+        let full = '';
+        for await (const chunk of stream) {
+          const delta = chunk.text ?? '';
+          if (delta) {
+            full += delta;
+            writeSse({ type: 'delta', text: delta, full });
+          }
+        }
+        writeSse({
+          type: 'done',
+          full: full.trim(),
+          latencyMs: Date.now() - t0,
+          backend: `Gemini Stream (${model})`,
+        });
+        res.end();
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(res, 500, { error: err instanceof Error ? err.message : 'VLM stream failed.' });
+        } else {
+          writeSse({ type: 'error', error: err instanceof Error ? err.message : 'VLM stream failed.' });
+          res.end();
+        }
+      }
+    })().catch(next);
   });
 
   // 1. POST /api/chat — Zohar's multimodal temporal & evolution brain
