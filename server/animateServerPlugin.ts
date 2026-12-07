@@ -23,7 +23,15 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
   });
 }
 
+function setCors(res: ServerResponse): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version');
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+}
+
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  setCors(res);
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
@@ -34,8 +42,25 @@ function attachRoutes(
   getEnv: () => Record<string, string>,
   projectRoot: string,
 ): void {
+  // 0. Health probe so the browser knows immediately if the Node/Vercel API bridge is live
+  middlewares.use('/api/health', (req, res) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true });
+  });
+
   // 1. POST /api/chat — Zohar's multimodal temporal & evolution brain
   middlewares.use('/api/chat', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'Use POST /api/chat.' });
       return;
@@ -64,6 +89,12 @@ function attachRoutes(
 
   // 2. POST /api/live-token — ephemeral Gemini Live WebSocket token
   middlewares.use('/api/live-token', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'Use POST /api/live-token.' });
       return;
@@ -110,6 +141,12 @@ function attachRoutes(
 
   // 3. POST /api/mcp-proxy — forwards Yuki's Streamable HTTP MCP calls cleanly (avoids browser CORS)
   middlewares.use('/api/mcp-proxy', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'Use POST /api/mcp-proxy.' });
       return;
@@ -160,6 +197,12 @@ function attachRoutes(
 
   // 4. POST /api/mcp-oauth — MCP OAuth 2.1 + PKCE Discovery, Dynamic Registration & Token Exchange
   middlewares.use('/api/mcp-oauth', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (req.method !== 'POST') {
       sendJson(res, 405, { error: 'Use POST /api/mcp-oauth.' });
       return;
@@ -303,9 +346,13 @@ function attachRoutes(
   });
 
   // 5. POST /api/evolve — persists Zohar <-> Yuki upgrade proposals & dialogue digest
-  // directly into evolution/UPGRADE_LOG.json and evolution/CONVERSATION_DIGEST.md so
-  // Antigravity can read their conversations and continuously upgrade the codebase!
   middlewares.use('/api/evolve', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
     if (req.method === 'GET') {
       try {
         const logPath = join(projectRoot, 'evolution', 'UPGRADE_LOG.json');
