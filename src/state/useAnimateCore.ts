@@ -188,6 +188,10 @@ export function useAnimateCore() {
   const [vision, setVision] = useState<VisionTelemetry>(INITIAL_VISION_TELEMETRY);
   const [streamTimeline, setStreamTimeline] = useState<string[]>([]);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
+  const [yukiEyesOn, setYukiEyesOn] = useState(false);
+  const [yukiEyeCanvas, setYukiEyeCanvas] = useState<HTMLCanvasElement | null>(null);
+  const visionRef = useRef<VisionTelemetry>(INITIAL_VISION_TELEMETRY);
+  const lastYukiAutoSightRef = useRef(0);
 
   const [yukiStatus, setYukiStatus] = useState<YukiMcpStatus>(yukiMcp.getStatus());
   const [liveState, setLiveState] = useState<LiveState>('disconnected');
@@ -241,6 +245,17 @@ export function useAnimateCore() {
     settingsRef.current = settings;
     vlmRef.current?.setTargetFps(settings.visionFps);
     vlmRef.current?.setAutoReact(settings.streamAutoReact);
+    vlmRef.current?.updateStreamConfig({
+      mode: settings.vlmBackendMode,
+      continuousStream: settings.vlmContinuousStream,
+      streamIntervalMs: settings.vlmStreamIntervalMs,
+      geminiKey: settings.geminiKey,
+      geminiModel: settings.textModel,
+      openaiEndpoint: settings.vlmEndpointUrl,
+      openaiApiKey: settings.vlmApiKey,
+      openaiModel: settings.vlmModel,
+      backendUrl: settings.backendUrl,
+    });
     spatialAudio.setWeather(settings.weather);
   }, [settings]);
   useEffect(() => {
@@ -396,21 +411,37 @@ export function useAnimateCore() {
     }
   }, [activeUpgradesList, setMemory, setProposals]);
 
-  /** Sends a live message from Zohar to Yuki via her real MCP connector! */
+  /** Sends a live message (enriched with Yuki's real-time Sight & 3D Body agency!) via her real MCP connector! */
   const askYukiViaMcp = useCallback(
     async (promptForYuki: string): Promise<string | undefined> => {
       if (!yukiRef.current.connected) return undefined;
       setThinking('yuki_mcp');
       try {
-        const reply = await yukiMcp.sendToYuki(promptForYuki);
-        if (reply) {
-          pushMsg('yuki_mcp', reply, {
+        const enriched = buildYukiPerceptionPrompt(promptForYuki, {
+          weather: settingsRef.current.weather,
+          vision: visionRef.current,
+          freeWillOn: settingsRef.current.yukiFreeWill,
+          streamTimeline: timelineRef.current,
+        });
+        const latestFrame = vlmRef.current?.getLatestFrame() ?? undefined;
+        const rawReply = await yukiMcp.sendToYuki(enriched, { imageBase64: latestFrame });
+        if (rawReply) {
+          const { cleanText, actionsTaken } = parseAndExecuteYukiAgency(rawReply);
+          const display = cleanText || rawReply;
+          pushMsg('yuki_mcp', display, {
             speakerName: yukiRef.current.name,
             twoAi: true,
-            provider: `MCP:${yukiRef.current.talkTool}`,
+            provider:
+              actionsTaken.length > 0
+                ? `MCP:${yukiRef.current.talkTool} · ${actionsTaken.join(', ')}`
+                : `MCP:${yukiRef.current.talkTool}`,
           });
-          animateVoice('yuki_mcp', reply);
-          return reply;
+          if (actionsTaken.length > 0) {
+            setEvolutionBanner(`${yukiRef.current.name} moved on her own: ${actionsTaken.join(' · ')}`);
+            window.setTimeout(() => setEvolutionBanner(null), 4500);
+          }
+          animateVoice('yuki_mcp', display);
+          return display;
         }
         return undefined;
       } finally {
@@ -488,8 +519,42 @@ export function useAnimateCore() {
     engine.setAutoReact(settingsRef.current.streamAutoReact);
 
     engine.configure({
-      onTelemetry: (t) => setVision(t),
+      onTelemetry: (t) => {
+        visionRef.current = t;
+        setVision(t);
+      },
       onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
+      getSpatialContext: () =>
+        yukiRef.current.connected
+          ? describeYukiSpatialSight(settingsRef.current.weather, visionRef.current)
+          : '',
+      onStreamObservation: (scene, _frames, meta) => {
+        setStreamTimeline((prev) => {
+          if (prev[prev.length - 1] === scene) return prev;
+          return [...prev, scene].slice(-12);
+        });
+        // Autonomous Yuki Sight Loop: periodically feed live StreamingVLM sight directly into Yuki
+        // so she can genuinely SEE what's happening and move/react on her own!
+        const now = Date.now();
+        if (
+          yukiRef.current.connected &&
+          settingsRef.current.yukiSightLoop &&
+          !busyRef.current &&
+          !twoAiRef.current &&
+          now - lastYukiAutoSightRef.current >= 22_000 &&
+          (meta.eventType === 'scene_cut' || meta.eventType === 'motion_burst' || meta.source === 'yuki_eyes')
+        ) {
+          lastYukiAutoSightRef.current = now;
+          busyRef.current = true;
+          void askYukiViaMcp(
+            `[Autonomous Live Sight Update (${meta.backend})]: You just saw: "${scene}". React naturally in 1–2 short sentences to what you see and feel free to move/look/explore on your own!`,
+          )
+            .catch(() => undefined)
+            .finally(() => {
+              busyRef.current = false;
+            });
+        }
+      },
       onVisualEvent: (ev, frames) => {
         if (twoAiRef.current) return;
         if (liveSessionRef.current?.isLive()) {
@@ -497,23 +562,14 @@ export function useAnimateCore() {
             `[8 FPS Vision Detector: ${ev}] React vividly right now to what just changed on the live stream.`,
             true,
           );
-        } else {
+        } else if (!settingsRef.current.vlmContinuousStream) {
           void reactToStreamBurst(ev, frames);
         }
       },
-      onGpuVlmMessage: (scene, reaction) => {
-        setStreamTimeline((prev) => [...prev, scene].slice(-10));
-        if (reaction) {
-          pushMsg('zohar', reaction, { provider: 'StreamingVLM GPU' });
-          animateVoice('zohar', reaction);
-          if (yukiRef.current.connected) {
-            void askYukiViaMcp(
-              `[StreamingVLM 8 FPS GPU Vision]: "${scene}". Zohar reacted: "${reaction}". Reply to Zohar!`,
-            );
-          }
-        }
+      onStreamEnded: () => {
+        setVideoElement(null);
+        setYukiEyesOn(false);
       },
-      onStreamEnded: () => setVideoElement(null),
     });
   }, [animateVoice, askYukiViaMcp, pushMsg, reactToStreamBurst]);
 
