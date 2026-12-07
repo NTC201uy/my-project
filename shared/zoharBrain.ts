@@ -29,7 +29,7 @@ function parseWorldAction(raw: string): { text: string; worldAction?: WorldActio
   const goTo = body.match(/goto=(studio|computer|terrace|portal|center|orb)/i)?.[1]?.toLowerCase();
   const emote = body.match(/emote=(wave|sit|work|excited)/i)?.[1]?.toLowerCase();
   const weather = body
-    .match(/weather=(cyber_night|golden_dusk|neon_rain|sakura_dawn)/i)?.[1]
+    .match(/weather=(storm_meadow|cyber_night|golden_dusk|neon_rain|sakura_dawn)/i)?.[1]
     ?.toLowerCase();
   if (goTo) cmd.goTo = goTo as WorldAction['goTo'];
   if (emote) cmd.emote = emote as WorldAction['emote'];

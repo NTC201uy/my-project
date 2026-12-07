@@ -3,19 +3,130 @@ import { useFrame } from '@react-three/fiber';
 import { MeshReflectorMaterial } from '@react-three/drei';
 import * as THREE from 'three';
 import { spatialAudio } from '../vision/audioPipeline';
-import { createHexPbrMaps } from './pbrAndSky';
+import { createHexPbrMaps, createMeadowTexture, type WeatherTheme } from './pbrAndSky';
 import { physicsArtifacts, stepPhysicsArtifacts } from './physicsAndNav';
+
+/**
+ * Rolling golden-ochre twilight meadow hills + silhouetted forest tree line +
+ * distant tiny warm village lights — inspired directly by the user's photo!
+ * Uses InstancedMesh (3 draw calls total) for silky mobile FPS.
+ */
+function StormMeadowLandscape() {
+  const meadowTex = useMemo(() => createMeadowTexture(), []);
+  const trunksRef = useRef<THREE.InstancedMesh>(null);
+  const foliageRef = useRef<THREE.InstancedMesh>(null);
+  const lightsRef = useRef<THREE.InstancedMesh>(null);
+
+  const terrainGeo = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(130, 130, 48, 48);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i += 1) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const r = Math.hypot(x, z);
+      // Keep center clearing flat below the obsidian sanctuary deck, roll gently into golden hills outside
+      const hillMask = THREE.MathUtils.smoothstep(r, 11, 26);
+      const h =
+        (Math.sin(x * 0.09) * Math.cos(z * 0.08) * 2.1 +
+          Math.sin(x * 0.04 + z * 0.05) * 2.8) *
+        hillMask;
+      pos.setY(i, -0.35 + h);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      meadowTex.dispose();
+      terrainGeo.dispose();
+    };
+  }, [meadowTex, terrainGeo]);
+
+  useEffect(() => {
+    const dummy = new THREE.Object3D();
+    const treeCount = 68;
+    if (trunksRef.current && foliageRef.current) {
+      for (let i = 0; i < treeCount; i += 1) {
+        // Frame the left/right edges & rolling forest horizon cleanly, leaving golden valley open
+        const angle = (i / treeCount) * Math.PI * 2 + (i % 5) * 0.03;
+        const radius = i < 16 ? 13.5 + (i % 4) * 2.2 : 24 + (i % 7) * 4.5;
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
+        const h = 4.2 + (i % 5) * 1.4;
+        const groundY =
+          -0.35 +
+          (Math.sin(x * 0.09) * Math.cos(z * 0.08) * 2.1 + Math.sin(x * 0.04 + z * 0.05) * 2.8) *
+            THREE.MathUtils.smoothstep(radius, 11, 26);
+
+        dummy.position.set(x, groundY + h * 0.25, z);
+        dummy.scale.set(0.28, h * 0.55, 0.28);
+        dummy.rotation.set(0, angle, 0);
+        dummy.updateMatrix();
+        trunksRef.current.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(x, groundY + h * 0.68, z);
+        const w = 1.8 + (i % 4) * 0.65;
+        dummy.scale.set(w, h * 0.72, w);
+        dummy.updateMatrix();
+        foliageRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      trunksRef.current.instanceMatrix.needsUpdate = true;
+      foliageRef.current.instanceMatrix.needsUpdate = true;
+    }
+
+    // Tiny distant golden village lights nestled on the far horizon ridge
+    if (lightsRef.current) {
+      for (let i = 0; i < 24; i += 1) {
+        const a = -Math.PI * 0.85 + (i / 24) * Math.PI * 0.7;
+        const r = 42 + (i % 4) * 5;
+        dummy.position.set(Math.cos(a) * r, 0.6 + (i % 3) * 0.45, Math.sin(a) * r);
+        dummy.scale.setScalar(0.16 + (i % 2) * 0.08);
+        dummy.updateMatrix();
+        lightsRef.current.setMatrixAt(i, dummy.matrix);
+      }
+      lightsRef.current.instanceMatrix.needsUpdate = true;
+    }
+  }, []);
+
+  return (
+    <group>
+      {/* Rolling Golden-Amber Twilight Fields */}
+      <mesh geometry={terrainGeo} receiveShadow>
+        <meshStandardMaterial map={meadowTex} roughness={0.94} metalness={0.04} />
+      </mesh>
+      {/* Silhouetted Dark Forest Trunks */}
+      <instancedMesh ref={trunksRef} args={[undefined, undefined, 68]}>
+        <cylinderGeometry args={[0.45, 0.7, 1, 6]} />
+        <meshStandardMaterial color="#0b0d0b" roughness={1} />
+      </instancedMesh>
+      {/* Silhouetted Dark Leafy Tree Canopies */}
+      <instancedMesh ref={foliageRef} args={[undefined, undefined, 68]}>
+        <dodecahedronGeometry args={[0.9, 1]} />
+        <meshStandardMaterial color="#09110c" roughness={0.95} />
+      </instancedMesh>
+      {/* Distant Warm Horizon Village Lights (soft bloom!) */}
+      <instancedMesh ref={lightsRef} args={[undefined, undefined, 24]}>
+        <sphereGeometry args={[1, 8, 8]} />
+        <meshBasicMaterial color={[2.8, 2.0, 0.9]} toneMapped={false} />
+      </instancedMesh>
+    </group>
+  );
+}
 
 const SanctuaryWorld = memo(function SanctuaryWorld({
   pillarCount,
   reflectorRes,
   twoAisLive,
+  weather,
   onCycleWeather,
   onTriggerTwoAiTalk,
 }: {
   pillarCount: number;
   reflectorRes: number;
   twoAisLive: boolean;
+  weather: WeatherTheme;
   onCycleWeather: () => void;
   onTriggerTwoAiTalk: () => void;
 }) {
@@ -112,6 +223,8 @@ const SanctuaryWorld = memo(function SanctuaryWorld({
 
   return (
     <group>
+      {weather === 'storm_meadow' && <StormMeadowLandscape />}
+
       {/* Mirror-Reflective PBR Obsidian Command Deck */}
       <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <circleGeometry args={[9.6, 72]} />
@@ -219,18 +332,22 @@ const SanctuaryWorld = memo(function SanctuaryWorld({
         <meshBasicMaterial color={twoAisLive ? [0.5, 2.8, 1.9] : [0.55, 1.9, 3.0]} toneMapped={false} />
       </mesh>
 
-      {/* Instanced Architecture (3 draw calls total) */}
-      <instancedMesh ref={pillarsRef} args={[undefined, undefined, pillarCount]}>
-        <boxGeometry args={[0.58, 1, 0.58]} />
-        <meshStandardMaterial color="#131938" emissive="#4338ca" emissiveIntensity={0.85} metalness={0.86} roughness={0.2} />
-      </instancedMesh>
+      {/* Instanced Cyber Architecture (shown on Cyber/Neon/Dusk/Sakura themes) */}
+      {weather !== 'storm_meadow' && (
+        <>
+          <instancedMesh ref={pillarsRef} args={[undefined, undefined, pillarCount]}>
+            <boxGeometry args={[0.58, 1, 0.58]} />
+            <meshStandardMaterial color="#131938" emissive="#4338ca" emissiveIntensity={0.85} metalness={0.86} roughness={0.2} />
+          </instancedMesh>
+          <instancedMesh ref={skylineRef} args={[undefined, undefined, 48]}>
+            <boxGeometry args={[1, 1, 1]} />
+            <meshStandardMaterial color="#090c1f" emissive="#312e81" emissiveIntensity={0.55} metalness={0.72} roughness={0.35} />
+          </instancedMesh>
+        </>
+      )}
       <instancedMesh ref={beaconsRef} args={[undefined, undefined, 40]}>
         <cylinderGeometry args={[0.055, 0.075, 0.72, 8]} />
-        <meshBasicMaterial color={[0.7, 2.1, 3.2]} toneMapped={false} />
-      </instancedMesh>
-      <instancedMesh ref={skylineRef} args={[undefined, undefined, 48]}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color="#090c1f" emissive="#312e81" emissiveIntensity={0.55} metalness={0.72} roughness={0.35} />
+        <meshBasicMaterial color={weather === 'storm_meadow' ? [2.6, 1.9, 0.85] : [0.7, 2.1, 3.2]} toneMapped={false} />
       </instancedMesh>
 
       {/* Interactive Creator Chair & Desk Buttons */}

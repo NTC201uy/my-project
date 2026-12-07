@@ -4,7 +4,12 @@ import { Environment, Lightformer } from '@react-three/drei';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 
-export type WeatherTheme = 'cyber_night' | 'golden_dusk' | 'neon_rain' | 'sakura_dawn';
+export type WeatherTheme =
+  | 'storm_meadow'
+  | 'cyber_night'
+  | 'golden_dusk'
+  | 'neon_rain'
+  | 'sakura_dawn';
 
 export const WEATHER_META: Record<
   WeatherTheme,
@@ -16,8 +21,19 @@ export const WEATHER_META: Record<
     horizonColor: string;
     keyLight: string;
     rimLight: string;
+    isMeadow?: boolean;
   }
 > = {
+  storm_meadow: {
+    label: 'Storm Meadow',
+    fogColor: '#091120',
+    topColor: '#050a14',
+    midColor: '#122038',
+    horizonColor: '#24354e',
+    keyLight: '#e9c89b',
+    rimLight: '#60a5fa',
+    isMeadow: true,
+  },
   cyber_night: {
     label: 'Cyber Night',
     fogColor: '#050612',
@@ -55,6 +71,46 @@ export const WEATHER_META: Record<
     rimLight: '#c084fc',
   },
 };
+
+/** Procedural golden-ochre twilight meadow wheat/grass texture inspired by user's photo. */
+export function createMeadowTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#5a411f');
+  grad.addColorStop(0.5, '#735429');
+  grad.addColorStop(1, '#433017');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Wind-swept golden grass & darker shadowed meadow patches
+  for (let i = 0; i < 4200; i += 1) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const len = 8 + Math.random() * 22;
+    ctx.strokeStyle =
+      i % 3 === 0
+        ? 'rgba(176, 134, 68, 0.22)'
+        : i % 3 === 1
+          ? 'rgba(42, 31, 14, 0.28)'
+          : 'rgba(128, 94, 44, 0.24)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + len, y + (Math.random() - 0.5) * 4);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 14);
+  tex.anisotropy = 4;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 export function createHexPbrMaps() {
   const size = 512;
@@ -129,6 +185,7 @@ const SKY_VERT = `
 
 const SKY_FRAG = `
   uniform float uTime;
+  uniform float uStorm;
   uniform vec3 uTop;
   uniform vec3 uMid;
   uniform vec3 uHorizon;
@@ -141,18 +198,35 @@ const SKY_FRAG = `
   }
   float fbm(vec2 p) {
     float v = 0.0; float a = 0.5;
-    for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.05; a *= 0.5; }
+    for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.02; a *= 0.5; }
     return v;
   }
   void main() {
     vec3 dir = normalize(vPos);
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 col = mix(uHorizon, uMid, smoothstep(0.45, 0.68, h));
-    col = mix(col, uTop, smoothstep(0.65, 0.96, h));
-    vec2 uv = dir.xz / (abs(dir.y) + 0.35);
-    float neb = fbm(uv * 1.4 + vec2(uTime * 0.025, -uTime * 0.015));
-    float ribbon = smoothstep(0.48, 0.85, neb) * smoothstep(0.48, 0.72, h);
-    col += mix(uHorizon, vec3(0.35, 0.85, 1.0), 0.5) * ribbon * 0.42;
+    vec3 col = mix(uHorizon, uMid, smoothstep(0.46, 0.68, h));
+    col = mix(col, uTop, smoothstep(0.66, 0.96, h));
+
+    vec2 uv = dir.xz / (abs(dir.y) + 0.34);
+    float c1 = fbm(uv * 1.35 + vec2(uTime * 0.018, -uTime * 0.012));
+    float c2 = fbm(uv * 2.6 - vec2(uTime * 0.01, uTime * 0.015));
+
+    if (uStorm > 0.5) {
+      // Brooding twilight storm cloud banks inspired by user's photo
+      float bank = smoothstep(0.32, 0.78, c1 * 0.7 + c2 * 0.3) * smoothstep(0.47, 0.66, h);
+      vec3 cloudLight = vec3(0.18, 0.28, 0.44);
+      vec3 cloudShadow = vec3(0.02, 0.04, 0.09);
+      col = mix(col, mix(cloudShadow, cloudLight, c2), bank * 0.85);
+      // Warm distant twilight horizon rim glow
+      float rim = smoothstep(0.56, 0.48, h) * smoothstep(0.42, 0.5, h);
+      col += vec3(0.24, 0.17, 0.1) * rim * 0.55;
+      // Subtle occasional distant cloud-top lightning shimmer
+      float flash = pow(max(0.0, sin(uTime * 0.43) * sin(uTime * 1.9 + 1.1)), 18.0);
+      col += vec3(0.35, 0.5, 0.8) * flash * smoothstep(0.55, 0.85, c1) * smoothstep(0.55, 0.85, h) * 0.5;
+    } else {
+      float ribbon = smoothstep(0.48, 0.85, c1) * smoothstep(0.48, 0.72, h);
+      col += mix(uHorizon, vec3(0.35, 0.85, 1.0), 0.5) * ribbon * 0.42;
+    }
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -235,6 +309,7 @@ export function AtmosphereAndBloom({
   const uniforms = useMemo(
     () => ({
       uTime: { value: 0 },
+      uStorm: { value: meta.isMeadow ? 1 : 0 },
       uTop: { value: new THREE.Color(meta.topColor) },
       uMid: { value: new THREE.Color(meta.midColor) },
       uHorizon: { value: new THREE.Color(meta.horizonColor) },
@@ -246,6 +321,7 @@ export function AtmosphereAndBloom({
   useFrame((_, delta) => {
     if (!matRef.current) return;
     matRef.current.uniforms.uTime.value += delta;
+    matRef.current.uniforms.uStorm.value = meta.isMeadow ? 1 : 0;
     matRef.current.uniforms.uTop.value.lerp(targets.top, 0.04);
     matRef.current.uniforms.uMid.value.lerp(targets.mid, 0.04);
     matRef.current.uniforms.uHorizon.value.lerp(targets.horizon, 0.04);

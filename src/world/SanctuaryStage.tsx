@@ -281,6 +281,7 @@ const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) 
         pillarCount={cfg.pillarCount}
         reflectorRes={cfg.reflectorRes}
         twoAisLive={props.yukiConnected}
+        weather={props.weather}
         onCycleWeather={props.onCycleWeather}
         onTriggerTwoAiTalk={props.onTriggerTwoAiTalk}
       />

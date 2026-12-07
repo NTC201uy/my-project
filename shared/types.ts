@@ -17,7 +17,7 @@ export type ZoharAction =
 export interface WorldAction {
   goTo?: 'studio' | 'computer' | 'terrace' | 'portal' | 'center' | 'orb';
   emote?: 'wave' | 'sit' | 'work' | 'excited';
-  weather?: 'cyber_night' | 'golden_dusk' | 'neon_rain' | 'sakura_dawn';
+  weather?: 'storm_meadow' | 'cyber_night' | 'golden_dusk' | 'neon_rain' | 'sakura_dawn';
 }
 
 export interface EvolutionProposal {
