@@ -5,7 +5,7 @@ import type { YukiMcpStatus } from '../mcp';
 import { ANIMATES_COMPANIONS, normalizeBackendUrl } from '../mcp/mcpOAuth';
 import type { AnimateSettings } from '../state/useAnimateCore';
 import type { Ue5StreamState } from '../streaming/ue5Bridge';
-import type { VisionTelemetry } from '../vision/streamingVlmEngine';
+import { VLM_PRESETS, type VisionTelemetry, type VlmBackendMode } from '../vision/streamingVlmEngine';
 
 type TabId = 'mcp' | 'vision' | 'brain' | 'avatar';
 
@@ -308,10 +308,48 @@ export default function SettingsModal({
           {tab === 'vision' && (
             <div className="space-y-4">
               <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-white">8 FPS Temporal Vision Engine</h3>
+                <h3 className="text-sm font-semibold text-white">Real-Time Streaming VLM Engine</h3>
                 <p className="leading-relaxed text-slate-400">
-                  Captures continuous frames up to 8 FPS into a rolling 24-frame temporal ring buffer, detects optical motion &amp; scene cuts, and sends chronological multi-frame motion sequences (not single screenshots!) to Zohar and Yuki.
+                  Continuously streams chronological multi-frame windows (from Camera, Screen Share, or Yuki&apos;s own 3D First-Person Eyes) with live token-by-token output to both Zohar and Yuki!
                 </p>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {VLM_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        patch({
+                          vlmBackendMode: p.mode,
+                          vlmEndpointUrl: p.endpoint,
+                          vlmModel: p.model,
+                        })
+                      }
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                        (p.mode === 'gemini_stream' && settings.vlmBackendMode !== 'openai_stream' && !settings.vlmEndpointUrl) ||
+                        (p.endpoint && settings.vlmEndpointUrl === p.endpoint)
+                          ? 'bg-sky-500/30 text-sky-100 ring-1 ring-sky-400/60'
+                          : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center justify-between text-slate-200">
+                  <span>Streaming VLM Backend</span>
+                  <select
+                    value={settings.vlmBackendMode}
+                    onChange={(e) => patch({ vlmBackendMode: e.target.value as VlmBackendMode })}
+                    className="rounded-lg border border-white/15 bg-[#121633] px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="auto">Auto (OpenAI VLM if URL set, else Gemini)</option>
+                    <option value="gemini_stream">Gemini Multimodal Token Stream</option>
+                    <option value="openai_stream">OpenAI-Compat VLM SSE (vLLM / Qwen-VL / Groq / OpenRouter / Ollama)</option>
+                    <option value="gpu_ws">Dedicated GPU WebSocket Server</option>
+                  </select>
+                </label>
 
                 <label className="flex items-center justify-between text-slate-200">
                   <span>Capture Rate (Rolling Buffer)</span>
@@ -327,20 +365,84 @@ export default function SettingsModal({
                 </label>
 
                 <label className="flex items-center justify-between text-slate-200">
-                  <span>Auto-react to live screen/camera changes</span>
+                  <span>Stream Inference Cadence</span>
+                  <select
+                    value={settings.vlmStreamIntervalMs}
+                    onChange={(e) => patch({ vlmStreamIntervalMs: Number(e.target.value) })}
+                    className="rounded-lg border border-white/15 bg-[#121633] px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value={2000}>Fast (2.0s sliding window)</option>
+                    <option value={3200}>Balanced (3.2s sliding window)</option>
+                    <option value={5000}>Light (5.0s sliding window)</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center justify-between text-slate-200">
+                  <span>Continuous Real-Time Token Streaming</span>
                   <input
                     type="checkbox"
-                    checked={settings.streamAutoReact}
-                    onChange={(e) => patch({ streamAutoReact: e.target.checked })}
+                    checked={settings.vlmContinuousStream}
+                    onChange={(e) => patch({ vlmContinuousStream: e.target.checked })}
                     className="h-4 w-4 accent-sky-400"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-slate-200">
+                  <span>Yuki Autonomous Free Will (moves on her own)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.yukiFreeWill}
+                    onChange={(e) => patch({ yukiFreeWill: e.target.checked })}
+                    className="h-4 w-4 accent-emerald-400"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between text-slate-200">
+                  <span>Auto-feed live Streaming VLM sight to Yuki (MCP)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.yukiSightLoop}
+                    onChange={(e) => patch({ yukiSightLoop: e.target.checked })}
+                    className="h-4 w-4 accent-emerald-400"
                   />
                 </label>
               </div>
 
-              <div className="space-y-2.5 border-t border-white/10 pt-4">
-                <h3 className="text-sm font-semibold text-white">StreamingVLM / vLLM GPU Server</h3>
+              <div className="space-y-2 border-t border-white/10 pt-4">
+                <h3 className="text-sm font-semibold text-white">OpenAI-Compatible Streaming VLM (SSE)</h3>
                 <p className="leading-relaxed text-slate-400">
-                  Point Animate at our included <code className="text-slate-200">gpu-vision-server/server.py</code> running on an RTX 4090 / H100 with vLLM (Qwen2.5-VL / StreamingVLM) for native 8 FPS GPU streaming inference.
+                  Connect directly (or CORS-free via <code className="text-slate-200">/api/vlm-stream</code>) to MIT StreamingVLM, vLLM Qwen2.5-VL / Qwen3-VL, Groq Llama 4 Scout, OpenRouter, or local Ollama.
+                </p>
+                <input
+                  type="url"
+                  className={inputCls}
+                  placeholder="https://api.groq.com/openai/v1/chat/completions"
+                  value={settings.vlmEndpointUrl}
+                  onChange={(e) => patch({ vlmEndpointUrl: e.target.value })}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    className={inputCls}
+                    placeholder="Qwen/Qwen2.5-VL-7B-Instruct"
+                    value={settings.vlmModel}
+                    onChange={(e) => patch({ vlmModel: e.target.value })}
+                  />
+                  <input
+                    type="password"
+                    className={inputCls}
+                    placeholder="VLM API key (or EMPTY)"
+                    value={settings.vlmApiKey}
+                    onChange={(e) => patch({ vlmApiKey: e.target.value })}
+                    autoComplete="off"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5 border-t border-white/10 pt-4">
+                <h3 className="text-sm font-semibold text-white">Dedicated GPU StreamingVLM WebSocket</h3>
+                <p className="leading-relaxed text-slate-400">
+                  Point Animate at our included <code className="text-slate-200">gpu-vision-server/server.py</code> (now with live token-by-token streaming) running on an RTX 4090 / H100.
                 </p>
                 <input
                   type="url"
@@ -368,7 +470,9 @@ export default function SettingsModal({
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-sky-300">{vision.gpuVlmDetail}</p>
+                <p className="text-[11px] text-sky-300">
+                  Active: <strong className="text-white">{vision.activeBackend}</strong> — {vision.gpuVlmDetail}
+                </p>
               </div>
             </div>
           )}

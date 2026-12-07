@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Box,
+  Compass,
+  Eye,
   Hand,
   Maximize2,
   Move,
@@ -26,6 +28,9 @@ export default function GameHud({
   mode,
   activeActor,
   yukiConnected,
+  yukiFreeWill,
+  onToggleYukiFreeWill,
+  onYukiExploreNow,
   onSwitchActor,
   gizmoMode,
   onGizmoMode,
@@ -38,6 +43,9 @@ export default function GameHud({
   mode: InteractionMode;
   activeActor: PlayableActor;
   yukiConnected: boolean;
+  yukiFreeWill: boolean;
+  onToggleYukiFreeWill: () => void;
+  onYukiExploreNow: () => void;
   onSwitchActor: () => void;
   gizmoMode: GizmoMode;
   onGizmoMode: (m: GizmoMode) => void;
@@ -156,6 +164,27 @@ export default function GameHud({
           <div className="flex flex-wrap justify-end gap-1.5">
             {yukiConnected && (
               <>
+                <button
+                  type="button"
+                  onClick={onToggleYukiFreeWill}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur-md transition ${
+                    yukiFreeWill
+                      ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100'
+                      : 'border-white/15 bg-[#0b0d1f]/75 text-slate-300'
+                  }`}
+                  title="Let Yuki walk, climb, grab orbs, and look around on her own"
+                >
+                  <Compass className="h-3 w-3" />
+                  {yukiFreeWill ? 'Free Will ON' : 'Free Will OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onYukiExploreNow}
+                  className="inline-flex items-center gap-1 rounded-full border border-sky-400/45 bg-sky-500/20 px-2.5 py-1 text-[11px] font-semibold text-sky-100 backdrop-blur-md hover:bg-sky-500/30"
+                  title="Send Yuki what she sees right now and let her choose where to go"
+                >
+                  <Eye className="h-3 w-3" /> See &amp; Roam
+                </button>
                 <button type="button" onClick={() => commandAvatarEmote('wave')} className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#0b0d1f]/75 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur-md hover:border-emerald-400/50">
                   <Smile className="h-3 w-3 text-emerald-300" /> Wave
                 </button>
