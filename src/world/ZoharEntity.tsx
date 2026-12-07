@@ -7,6 +7,7 @@ interface ZoharEntityProps {
   speaking: boolean;
   thinking: boolean;
   watchingVision: boolean;
+  talkingToYuki: boolean;
   memoryCount: number;
 }
 
@@ -19,6 +20,7 @@ export default function ZoharEntity({
   speaking,
   thinking,
   watchingVision,
+  talkingToYuki,
   memoryCount,
 }: ZoharEntityProps) {
   const rootRef = useRef<THREE.Group>(null);
@@ -61,15 +63,14 @@ export default function ZoharEntity({
       motesRef.current.rotation.y += delta * 0.35;
     }
     if (rootRef.current) {
-      // Turn optical lens toward the Holographic Vision Screen when active, else toward Yuki/user.
-      const targetRotY = watchingVision ? -0.32 : -0.15;
+      const targetRotY = talkingToYuki ? -1.15 : watchingVision ? 2.45 : -0.25;
       rootRef.current.rotation.y += (targetRotY - rootRef.current.rotation.y) * 0.06;
     }
   });
 
   return (
     <Float speed={1.8} floatIntensity={0.35} rotationIntensity={0.1}>
-      <group ref={rootRef} position={[1.05, 1.48, 0.1]}>
+      <group ref={rootRef} position={[1.55, 1.55, 0.65]}>
         {/* Core crystal */}
         <mesh ref={coreRef} castShadow>
           <icosahedronGeometry args={[0.2, 1]} />

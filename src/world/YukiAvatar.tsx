@@ -9,6 +9,7 @@ interface YukiAvatarProps {
   speaking: boolean;
   thinking: boolean;
   watchingVision: boolean;
+  talkingToZohar: boolean;
   vrmUrl: string | null;
   getVocalAmplitude: () => number;
 }
@@ -97,6 +98,7 @@ function StylizedYuki({
   speaking,
   thinking,
   watchingVision,
+  talkingToZohar,
   getVocalAmplitude,
 }: Omit<YukiAvatarProps, 'vrmUrl'>) {
   const rootRef = useRef<THREE.Group>(null);
@@ -121,8 +123,8 @@ function StylizedYuki({
 
     if (rootRef.current) {
       rootRef.current.position.y = Math.sin(t * 1.5) * 0.03;
-      const targetTurn = watchingVision ? 0.42 : 0.14;
-      rootRef.current.rotation.y += (targetTurn - rootRef.current.rotation.y) * 0.05;
+      const targetTurn = talkingToZohar ? 0.95 : watchingVision ? -2.45 : 0.22;
+      rootRef.current.rotation.y += (targetTurn - rootRef.current.rotation.y) * 0.06;
     }
 
     if (torsoRef.current) {
@@ -168,7 +170,7 @@ function StylizedYuki({
   });
 
   return (
-    <group ref={rootRef} position={[-0.75, 0.05, 0.25]}>
+    <group ref={rootRef} position={[-1.45, 0.05, 0.75]}>
       {/* Luminous stage ring under Yuki */}
       <mesh ref={auraRef} position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.42, 0.52, 48]} />
