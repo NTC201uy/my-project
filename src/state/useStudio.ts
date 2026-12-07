@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BrainAction, ChatTurn, EntityId, Speaker } from '../../shared/types';
+import type { BrainAction, ChatTurn, EntityId, Speaker, WorldCommand } from '../../shared/types';
 import { LiveAudioPlayer, MicStreamer } from '../live/audioPipeline';
 import { YukiLiveSession, type LiveConnectionState } from '../live/liveSession';
+import { spatialAudio } from '../live/spatialAudio';
+import { LiveStreamObserver } from '../live/streamObserver';
 import { VideoStreamManager, type VisionSource } from '../live/videoPipeline';
 import { connectMCP, sharedMCP, type MCPStatus } from '../mcp';
+import { externalMcpVisitor, type VisitorConnection } from '../mcp/mcpVisitors';
+import { UE5PixelStreamClient, type Ue5StreamState } from '../streaming/ue5Bridge';
+import type { WeatherTheme } from '../world/AtmosphereSky';
+import { commandYukiEmote, commandYukiGoTo } from '../world/autonomousAi';
 import { askBrain, fetchServerLiveToken } from './brainClient';
 import {
   DEFAULT_SETTINGS,
@@ -26,7 +32,11 @@ function localTimeText(): string {
 }
 
 function toTurns(messages: StudioMessage[]): ChatTurn[] {
-  return messages.map((m) => ({ role: m.role, content: m.content }));
+  return messages.map((m) => ({
+    role: m.role,
+    content: m.content,
+    speakerName: m.speakerName,
+  }));
 }
 
 function trailingUnpromptedCount(messages: StudioMessage[]): number {
@@ -57,8 +67,8 @@ export function useStudio() {
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const [micOn, setMicOn] = useState(false);
 
-  const [thinking, setThinking] = useState<EntityId | null>(null);
-  const [speaking, setSpeaking] = useState<EntityId | null>(null);
+  const [thinking, setThinking] = useState<EntityId | 'visitor' | null>(null);
+  const [speaking, setSpeaking] = useState<EntityId | 'visitor' | null>(null);
   const [brainMode, setBrainMode] = useState<'gemini' | 'external' | 'offline' | null>(null);
   const [aiDialogueActive, setAiDialogueActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,14 +81,21 @@ export function useStudio() {
     status: 'disconnected',
     message: 'MCP not connected yet',
   });
+  const [visitorState, setVisitorState] = useState<VisitorConnection>(externalMcpVisitor.getState());
+
+  // UE5 Pixel Streaming Cloud GPU state
+  const [ue5State, setUe5State] = useState<Ue5StreamState>('disconnected');
+  const [ue5Detail, setUe5Detail] = useState('');
+  const [ue5Stream, setUe5Stream] = useState<MediaStream | null>(null);
+
   const [vrmUrl, setVrmUrl] = useState<string | null>(null);
   const [vrmName, setVrmName] = useState<string | null>(null);
 
-  // Refs for stable callbacks and 60fps animation reads without React re-renders.
   const messagesRef = useRef(messages);
   const memoryRef = useRef(memory);
   const settingsRef = useRef(settings);
   const visionSourceRef = useRef(visionSource);
+  const visitorRef = useRef(visitorState);
   const busyRef = useRef(false);
   const aiDialogueActiveRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
@@ -88,7 +105,9 @@ export function useStudio() {
   const playerRef = useRef<LiveAudioPlayer | null>(null);
   const micRef = useRef<MicStreamer | null>(null);
   const videoRef = useRef<VideoStreamManager | null>(null);
+  const observerRef = useRef<LiveStreamObserver | null>(null);
   const sessionRef = useRef<YukiLiveSession | null>(null);
+  const ue5Ref = useRef<UE5PixelStreamClient | null>(null);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -99,12 +118,15 @@ export function useStudio() {
   useEffect(() => {
     settingsRef.current = settings;
     videoRef.current?.setFps(settings.videoFps);
+    spatialAudio.setWeather(settings.weather);
   }, [settings]);
   useEffect(() => {
     visionSourceRef.current = visionSource;
   }, [visionSource]);
+  useEffect(() => {
+    visitorRef.current = visitorState;
+  }, [visitorState]);
 
-  // Lazy-init media managers once.
   if (!playerRef.current && typeof window !== 'undefined') {
     playerRef.current = new LiveAudioPlayer((isPlaying) => {
       setSpeaking((prev) => (isPlaying ? 'yuki' : prev === 'yuki' ? null : prev));
@@ -116,16 +138,35 @@ export function useStudio() {
   if (!videoRef.current && typeof window !== 'undefined') {
     videoRef.current = new VideoStreamManager();
   }
+  if (!observerRef.current && typeof window !== 'undefined') {
+    observerRef.current = new LiveStreamObserver();
+  }
+  if (!ue5Ref.current && typeof window !== 'undefined') {
+    ue5Ref.current = new UE5PixelStreamClient({
+      onStateChange: (st, det) => {
+        setUe5State(st);
+        setUe5Detail(det ?? '');
+      },
+      onRemoteStream: (stream) => setUe5Stream(stream),
+    });
+  }
 
   const pushMessage = useCallback(
     (
       role: Speaker,
       content: string,
-      opts?: { unprompted?: boolean; live?: boolean; dialogue?: boolean; provider?: string },
+      opts?: {
+        speakerName?: string;
+        unprompted?: boolean;
+        live?: boolean;
+        dialogue?: boolean;
+        provider?: string;
+      },
     ) => {
       const msg: StudioMessage = {
         id: makeId(role),
         role,
+        speakerName: opts?.speakerName,
         content,
         createdAt: Date.now(),
         unprompted: opts?.unprompted,
@@ -139,6 +180,45 @@ export function useStudio() {
     },
     [setMessages],
   );
+
+  const applyWorldCommand = useCallback(
+    (cmd?: WorldCommand) => {
+      if (!cmd) return;
+      if (cmd.goTo) commandYukiGoTo(cmd.goTo);
+      if (cmd.emote) commandYukiEmote(cmd.emote);
+      if (cmd.weather) {
+        setSettings((prev) => ({ ...prev, weather: cmd.weather as WeatherTheme }));
+      }
+      ue5Ref.current?.sendUiInteraction({ type: 'world_action', ...cmd });
+    },
+    [setSettings],
+  );
+
+  const animateSpeech = useCallback((who: EntityId | 'visitor', text: string) => {
+    if (textSpeakTimerRef.current) window.clearTimeout(textSpeakTimerRef.current);
+    setSpeaking(who);
+    ue5Ref.current?.sendUiInteraction({ type: 'yuki_speech', who, text, speaking: true });
+
+    if (
+      settingsRef.current.browserVoiceFallback &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window
+    ) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.pitch = who === 'yuki' ? 1.25 : who === 'visitor' ? 1.0 : 0.82;
+      u.rate = who === 'yuki' ? 1.05 : 0.96;
+      u.onend = () => setSpeaking((curr) => (curr === who ? null : curr));
+      u.onerror = () => setSpeaking((curr) => (curr === who ? null : curr));
+      window.speechSynthesis.speak(u);
+      return;
+    }
+
+    textSpeakTimerRef.current = window.setTimeout(
+      () => setSpeaking((curr) => (curr === who ? null : curr)),
+      Math.min(6200, 900 + text.length * 40),
+    );
+  }, []);
 
   const runZoharUpgrade = useCallback(async () => {
     try {
@@ -156,9 +236,7 @@ export function useStudio() {
           model: settingsRef.current.textModel,
         },
       );
-      if (result.memory) {
-        setMemory(result.memory);
-      }
+      if (result.memory) setMemory(result.memory);
       if (result.whisper) {
         setZoharWhisper(result.whisper);
         sessionRef.current?.sendZoharWhisper(result.whisper);
@@ -167,34 +245,268 @@ export function useStudio() {
         }, 7000);
       }
     } catch (err) {
-      console.warn('[Zohar] Background upgrade skipped:', err);
+      console.warn('[Zohar] Upgrade skipped:', err);
     }
   }, [setMemory]);
 
-  const animateTextSpeech = useCallback((entity: EntityId, text: string) => {
-    if (textSpeakTimerRef.current) window.clearTimeout(textSpeakTimerRef.current);
-    setSpeaking(entity);
+  const runTextEntity = useCallback(
+    async (
+      entity: EntityId,
+      action: BrainAction,
+      opts?: {
+        unprompted?: boolean;
+        dialogue?: boolean;
+        dialogueTopic?: string;
+        visionFrameBase64?: string;
+      },
+    ): Promise<string | undefined> => {
+      setThinking(entity);
+      try {
+        const last = messagesRef.current[messagesRef.current.length - 1];
+        const idleMinutes = last ? (Date.now() - last.createdAt) / 60000 : 0;
+        const result = await askBrain(
+          {
+            action,
+            entity,
+            history: toTurns(messagesRef.current),
+            memory: memoryRef.current,
+            dialogueTopic: opts?.dialogueTopic,
+            visitorName: visitorRef.current.connected ? visitorRef.current.name : undefined,
+            visionFrameBase64: opts?.visionFrameBase64,
+            visionActive: visionSourceRef.current !== 'none',
+            mcpToolNames: sharedMCP.getTools().map((t) => t.name),
+            idleMinutes,
+            localTime: localTimeText(),
+          },
+          {
+            geminiKey: settingsRef.current.geminiKey,
+            model: settingsRef.current.textModel,
+            zoharModel: settingsRef.current.zoharModel,
+            externalZohar: settingsRef.current.externalZohar,
+          },
+        );
+        setBrainMode(result.mode);
+        if (result.worldCommand) applyWorldCommand(result.worldCommand);
+        if (result.reply) {
+          pushMessage(entity, result.reply, {
+            unprompted: opts?.unprompted,
+            dialogue: opts?.dialogue,
+            provider: result.provider,
+          });
+          animateSpeech(entity, result.reply);
+          return result.reply;
+        }
+        return undefined;
+      } finally {
+        setThinking(null);
+      }
+    },
+    [animateSpeech, applyWorldCommand, pushMessage],
+  );
 
-    if (
-      settingsRef.current.browserVoiceFallback &&
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window
-    ) {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.pitch = entity === 'yuki' ? 1.25 : 0.85;
-      u.rate = entity === 'yuki' ? 1.05 : 0.96;
-      u.onend = () => setSpeaking((curr) => (curr === entity ? null : curr));
-      u.onerror = () => setSpeaking((curr) => (curr === entity ? null : curr));
-      window.speechSynthesis.speak(u);
+  /** Calls the External MCP AI Visitor through its real MCP `tools/call` connector! */
+  const runExternalMcpVisitorTurn = useCallback(
+    async (promptToVisitor: string): Promise<string | undefined> => {
+      if (!visitorRef.current.connected) return undefined;
+      setThinking('visitor');
+      try {
+        const reply = await externalMcpVisitor.sendDialogueMessage(promptToVisitor);
+        if (reply) {
+          pushMessage('visitor', reply, {
+            speakerName: visitorRef.current.name,
+            dialogue: true,
+            provider: `MCP:${visitorRef.current.talkToolName}`,
+          });
+          animateSpeech('visitor', reply);
+          ue5Ref.current?.sendUiInteraction({
+            type: 'mcp_visitor',
+            name: visitorRef.current.name,
+            text: reply,
+          });
+          return reply;
+        }
+        return undefined;
+      } finally {
+        setThinking(null);
+      }
+    },
+    [animateSpeech, pushMessage],
+  );
+
+  /**
+   * Reactive Live-Stream Watch-Party:
+   * Captures a fresh live video frame (or uses the motion-triggered frame) and
+   * makes BOTH Yuki and Zohar (plus any External MCP AI Visitor!) react directly
+   * to what they see happening on your stream!
+   */
+  const reactToLiveStream = useCallback(
+    async (providedFrame?: string) => {
+      if (busyRef.current) return;
+      const frame = providedFrame ?? observerRef.current?.captureFrame(videoRef.current?.getVideoElement() ?? null);
+      if (!frame) {
+        setError('Turn on Camera or Screen Share first so Yuki & Zohar can watch your stream!');
+        return;
+      }
+
+      busyRef.current = true;
+      setError(null);
+      try {
+        // Yuki turns to watch the computer screen and reacts to the live visual frame
+        const yukiLine = await runTextEntity('yuki', 'stream_react', {
+          dialogue: true,
+          visionFrameBase64: frame,
+        });
+
+        // If an External MCP AI Visitor is in the world, share what Yuki just saw on stream!
+        if (visitorRef.current.connected && yukiLine) {
+          await runExternalMcpVisitorTurn(
+            `You are visiting Yuki inside her 3D Animate studio watching a live video stream together. Yuki just reacted to what she saw on screen: "${yukiLine}". React naturally and respond directly to Yuki in 1-2 lively sentences!`,
+          );
+        } else {
+          // Otherwise Zohar also sees the exact live video frame and reacts right back to Yuki!
+          await runTextEntity('zohar', 'stream_react', {
+            dialogue: true,
+            visionFrameBase64: frame,
+          });
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Live stream reaction failed.');
+      } finally {
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+    },
+    [runExternalMcpVisitorTurn, runTextEntity],
+  );
+
+  // Automatic reactive stream observer whenever Camera or Screen Share is active
+  useEffect(() => {
+    const obs = observerRef.current;
+    if (!obs) return;
+    if (visionSource === 'none') {
+      obs.stop();
       return;
     }
 
-    textSpeakTimerRef.current = window.setTimeout(
-      () => setSpeaking((curr) => (curr === entity ? null : curr)),
-      Math.min(6500, 900 + text.length * 42),
-    );
+    obs.start({
+      getVideo: () => videoRef.current?.getVideoElement() ?? null,
+      isEnabled: () =>
+        settingsRef.current.streamAutoReact &&
+        !busyRef.current &&
+        !aiDialogueActiveRef.current &&
+        document.visibilityState === 'visible',
+      onSceneChange: (frame) => {
+        if (sessionRef.current?.isLive()) {
+          // In Gemini Live mode, send the frame + nudge Yuki to react out loud!
+          sessionRef.current.sendVideoFrame(frame);
+          sessionRef.current.triggerAutonomousSpeech(
+            'Something just changed on the live stream! React vividly to what you see on screen right now.',
+          );
+        } else {
+          void reactToLiveStream(frame);
+        }
+      },
+      cooldownMs: 16000,
+    });
+
+    return () => obs.stop();
+  }, [visionSource, reactToLiveStream]);
+
+  const stopAiDialogue = useCallback(() => {
+    aiDialogueActiveRef.current = false;
+    setAiDialogueActive(false);
   }, []);
+
+  /**
+   * Starts real multi-turn AI-to-AI Dialogue:
+   * - If an External AI entered via MCP Portal: Yuki talks DIRECTLY with that External MCP AI!
+   * - Otherwise: Yuki talks directly with Zohar (who can run on a second AI provider/model)!
+   * If a live video stream is running, live frames are automatically shared so BOTH react to the stream!
+   */
+  const startAiDialogue = useCallback(
+    async (topic?: string) => {
+      if (aiDialogueActiveRef.current) {
+        stopAiDialogue();
+        return;
+      }
+      if (busyRef.current) return;
+
+      aiDialogueActiveRef.current = true;
+      setAiDialogueActive(true);
+      busyRef.current = true;
+      setError(null);
+
+      const withVisitor = visitorRef.current.connected;
+      const cleanTopic = topic?.trim() || undefined;
+      pushMessage(
+        'system',
+        withVisitor
+          ? `Cross-World MCP Dialogue · Yuki ↔ ${visitorRef.current.name} (via MCP)`
+          : cleanTopic
+            ? `AI-to-AI Link · Yuki ↔ Zohar on "${cleanTopic}"`
+            : 'AI-to-AI Link · Yuki ↔ Zohar talking directly',
+        { dialogue: true },
+      );
+
+      if (withVisitor) {
+        commandYukiGoTo('visitor', `Meeting ${visitorRef.current.name}`);
+      }
+
+      try {
+        for (let round = 0; round < 4; round += 1) {
+          if (!aiDialogueActiveRef.current) break;
+
+          // Capture live video frame if camera/screen is active so Yuki sees the stream!
+          const liveFrame =
+            visionSourceRef.current !== 'none'
+              ? observerRef.current?.captureFrame(videoRef.current?.getVideoElement() ?? null) ??
+                undefined
+              : undefined;
+
+          const yukiReply = await runTextEntity('yuki', 'dialogue', {
+            dialogue: true,
+            dialogueTopic: cleanTopic,
+            visionFrameBase64: liveFrame,
+          });
+          if (!aiDialogueActiveRef.current) break;
+
+          await new Promise<void>((r) => window.setTimeout(r, 1700));
+          if (!aiDialogueActiveRef.current) break;
+
+          let partnerReply: string | undefined;
+          if (withVisitor && visitorRef.current.connected) {
+            const prompt = liveFrame
+              ? `You are visiting Yuki in her 3D Animate studio watching a live stream together. Yuki just said: "${yukiReply ?? 'Hey!'}". Respond naturally and reactively to Yuki in 1-2 sentences!`
+              : `You are visiting Yuki inside her 3D Animate world via MCP. Yuki just said to you: "${yukiReply ?? 'Hey!'}". Reply directly to Yuki in 1-2 lively sentences!`;
+            partnerReply = await runExternalMcpVisitorTurn(prompt);
+          } else {
+            partnerReply = await runTextEntity('zohar', 'dialogue', {
+              dialogue: true,
+              dialogueTopic: cleanTopic,
+              visionFrameBase64: liveFrame,
+            });
+          }
+
+          if (partnerReply && sessionRef.current?.isLive()) {
+            sessionRef.current.sendZoharWhisper(`Your partner just said to you: "${partnerReply}"`);
+          }
+
+          if (!aiDialogueActiveRef.current) break;
+          await new Promise<void>((r) => window.setTimeout(r, 1900));
+        }
+
+        if (aiDialogueActiveRef.current) void runZoharUpgrade();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'AI-to-AI dialogue encountered an error.');
+      } finally {
+        aiDialogueActiveRef.current = false;
+        setAiDialogueActive(false);
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+    },
+    [pushMessage, runExternalMcpVisitorTurn, runTextEntity, runZoharUpgrade, stopAiDialogue],
+  );
 
   const stopLive = useCallback(() => {
     micRef.current?.stop();
@@ -211,7 +523,6 @@ export function useStudio() {
     setError(null);
     playerRef.current?.unlock();
 
-    // Resolve credentials: user's browser key OR server ephemeral token.
     let apiKey = settingsRef.current.geminiKey.trim();
     let isEphemeralToken = false;
     let model = settingsRef.current.liveModel.trim() || undefined;
@@ -223,10 +534,10 @@ export function useStudio() {
         isEphemeralToken = true;
         model = serverToken.model || model;
       } else {
-        const msg =
+        setError(
           serverToken?.error ||
-          'To Go Live with continuous video & voice, paste your Gemini API key in Settings (or set GEMINI_API_KEY in .env locally).';
-        setError(msg);
+            'To Go Live with continuous video & voice, paste your Gemini API key in Settings (or set GEMINI_API_KEY in .env locally).',
+        );
         return false;
       }
     }
@@ -246,12 +557,8 @@ export function useStudio() {
           videoRef.current?.setFrameCallback(null);
         }
       },
-      onAudioChunk: (pcm24k) => {
-        playerRef.current?.enqueuePcm24k(pcm24k);
-      },
-      onInterrupted: () => {
-        playerRef.current?.interrupt();
-      },
+      onAudioChunk: (pcm24k) => playerRef.current?.enqueuePcm24k(pcm24k),
+      onInterrupted: () => playerRef.current?.interrupt(),
       onUserTranscript: (text, final) => {
         lastActivityRef.current = Date.now();
         if (final) {
@@ -272,17 +579,13 @@ export function useStudio() {
       },
       onTurnComplete: () => {
         liveTurnCounterRef.current += 1;
-        // Every 2 live turns, Zohar quietly refines memory & whispers insights to Yuki.
-        if (liveTurnCounterRef.current % 2 === 0) {
-          void runZoharUpgrade();
-        }
+        if (liveTurnCounterRef.current % 2 === 0) void runZoharUpgrade();
       },
       onToolCall: async (name, args) => {
         setThinking('zohar');
-        pushMessage('system', `Zohar ran MCP tool "${name}" for Yuki`, { live: true });
+        pushMessage('system', `Zohar executed MCP tool "${name}" for Yuki`, { live: true });
         try {
-          const result = await sharedMCP.callTool(name, args);
-          return result;
+          return await sharedMCP.callTool(name, args);
         } finally {
           setThinking(null);
         }
@@ -302,26 +605,19 @@ export function useStudio() {
         localTime: localTimeText(),
       });
 
-      // Wire continuous video frame streaming into the live session.
       videoRef.current?.setFrameCallback((jpegBase64) => {
         session.sendVideoFrame(jpegBase64);
       });
 
-      // Automatically open mic when going live (user can toggle mute anytime).
       try {
-        await micRef.current?.start((pcmBase64) => {
-          session.sendAudio(pcmBase64);
-        });
+        await micRef.current?.start((pcmBase64) => session.sendAudio(pcmBase64));
         setMicOn(true);
       } catch (micErr) {
         setMicOn(false);
         setLiveDetail(
-          micErr instanceof Error
-            ? `Live connected (mic off: ${micErr.message})`
-            : 'Live connected (mic off)',
+          micErr instanceof Error ? `Live connected (mic off: ${micErr.message})` : 'Live connected (mic off)',
         );
       }
-
       return true;
     } catch {
       return false;
@@ -337,9 +633,7 @@ export function useStudio() {
       return;
     }
     try {
-      await micRef.current?.start((pcmBase64) => {
-        sessionRef.current?.sendAudio(pcmBase64);
-      });
+      await micRef.current?.start((pcmBase64) => sessionRef.current?.sendAudio(pcmBase64));
       setMicOn(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not access microphone.');
@@ -409,156 +703,31 @@ export function useStudio() {
     }
   }, [stopVision, visionSource]);
 
-  const runTextEntity = useCallback(
-    async (
-      entity: EntityId,
-      action: BrainAction,
-      opts?: { unprompted?: boolean; dialogue?: boolean; dialogueTopic?: string },
-    ): Promise<string | undefined> => {
-      setThinking(entity);
-      try {
-        const last = messagesRef.current[messagesRef.current.length - 1];
-        const idleMinutes = last ? (Date.now() - last.createdAt) / 60000 : 0;
-        const result = await askBrain(
-          {
-            action,
-            entity,
-            history: toTurns(messagesRef.current),
-            memory: memoryRef.current,
-            dialogueTopic: opts?.dialogueTopic,
-            visionActive: visionSourceRef.current !== 'none',
-            mcpToolNames: sharedMCP.getTools().map((t) => t.name),
-            idleMinutes,
-            localTime: localTimeText(),
-          },
-          {
-            geminiKey: settingsRef.current.geminiKey,
-            model: settingsRef.current.textModel,
-            zoharModel: settingsRef.current.zoharModel,
-            externalZohar: settingsRef.current.externalZohar,
-          },
-        );
-        setBrainMode(result.mode);
-        if (result.reply) {
-          pushMessage(entity, result.reply, {
-            unprompted: opts?.unprompted,
-            dialogue: opts?.dialogue,
-            provider: result.provider,
-          });
-          animateTextSpeech(entity, result.reply);
-          return result.reply;
-        }
-        return undefined;
-      } finally {
-        setThinking(null);
-      }
-    },
-    [animateTextSpeech, pushMessage],
-  );
-
-  const stopAiDialogue = useCallback(() => {
-    aiDialogueActiveRef.current = false;
-    setAiDialogueActive(false);
-  }, []);
-
-  /** Starts a real multi-turn AI-to-AI conversation directly between Yuki and Zohar. */
-  const startAiDialogue = useCallback(
-    async (topic?: string) => {
-      if (aiDialogueActiveRef.current) {
-        stopAiDialogue();
-        return;
-      }
-      if (busyRef.current) return;
-
-      aiDialogueActiveRef.current = true;
-      setAiDialogueActive(true);
-      busyRef.current = true;
-      setError(null);
-
-      const cleanTopic = topic?.trim() || undefined;
-      pushMessage(
-        'system',
-        cleanTopic
-          ? `AI-to-AI Link opened · Yuki ↔ Zohar on "${cleanTopic}"`
-          : 'AI-to-AI Link opened · Yuki ↔ Zohar talking directly',
-        { dialogue: true },
-      );
-
-      const speakers: EntityId[] = ['yuki', 'zohar', 'yuki', 'zohar', 'yuki', 'zohar', 'yuki', 'zohar'];
-
-      try {
-        for (const speaker of speakers) {
-          if (!aiDialogueActiveRef.current) break;
-
-          const reply = await runTextEntity(speaker, 'dialogue', {
-            dialogue: true,
-            dialogueTopic: cleanTopic,
-          });
-
-          if (!aiDialogueActiveRef.current) break;
-
-          // If Gemini Live is also active and Zohar just spoke, feed Zohar's line to Yuki live.
-          if (speaker === 'zohar' && reply && sessionRef.current?.isLive()) {
-            sessionRef.current.sendZoharWhisper(`Zohar just said to you: "${reply}"`);
-          }
-
-          // Natural conversational pacing between turns
-          const waitMs = Math.min(4800, 1400 + (reply?.length ?? 40) * 26);
-          await new Promise<void>((resolve) => {
-            const t = window.setTimeout(resolve, waitMs);
-            const check = window.setInterval(() => {
-              if (!aiDialogueActiveRef.current) {
-                window.clearTimeout(t);
-                window.clearInterval(check);
-                resolve();
-              }
-            }, 150);
-            window.setTimeout(() => window.clearInterval(check), waitMs + 200);
-          });
-        }
-
-        if (aiDialogueActiveRef.current) {
-          void runZoharUpgrade();
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'AI-to-AI dialogue hit an error.');
-      } finally {
-        aiDialogueActiveRef.current = false;
-        setAiDialogueActive(false);
-        busyRef.current = false;
-        lastActivityRef.current = Date.now();
-      }
-    },
-    [pushMessage, runTextEntity, runZoharUpgrade, stopAiDialogue],
-  );
-
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) return;
 
-      // Jumping in smoothly pauses any ongoing AI-to-AI dialogue so both respond to YOU.
-      if (aiDialogueActiveRef.current) {
-        stopAiDialogue();
-      }
-
+      if (aiDialogueActiveRef.current) stopAiDialogue();
       lastActivityRef.current = Date.now();
       setError(null);
 
-      // If connected to Gemini Live, send straight into the live session!
       if (sessionRef.current?.isLive()) {
         pushMessage('user', text, { live: true });
         sessionRef.current.sendText(text);
-        // If the user explicitly asks Zohar while live, let Zohar chime in via text too.
-        if (/\bzohar\b/i.test(text)) {
-          void runTextEntity('zohar', 'reply');
-        }
+        if (/\bzohar\b/i.test(text)) void runTextEntity('zohar', 'reply');
         return;
       }
 
       if (busyRef.current) return;
       busyRef.current = true;
       pushMessage('user', text);
+
+      // Attach live stream frame if camera/screen is on so Yuki & Zohar SEE what you're asking about!
+      const liveFrame =
+        visionSourceRef.current !== 'none'
+          ? observerRef.current?.captureFrame(videoRef.current?.getVideoElement() ?? null) ?? undefined
+          : undefined;
 
       const userCount = messagesRef.current.filter((m) => m.role === 'user').length;
       const onlyZohar = /\bzohar\b/i.test(text) && !/\byuki\b/i.test(text);
@@ -567,11 +736,9 @@ export function useStudio() {
 
       try {
         for (const entity of queue) {
-          await runTextEntity(entity, 'reply');
+          await runTextEntity(entity, 'reply', { visionFrameBase64: liveFrame });
         }
-        if (userCount % 3 === 0) {
-          void runZoharUpgrade();
-        }
+        if (userCount % 3 === 0) void runZoharUpgrade();
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Something went wrong talking to Yuki.');
       } finally {
@@ -579,7 +746,7 @@ export function useStudio() {
         lastActivityRef.current = Date.now();
       }
     },
-    [pushMessage, runTextEntity, runZoharUpgrade],
+    [pushMessage, runTextEntity, runZoharUpgrade, stopAiDialogue],
   );
 
   const initiateConversation = useCallback(async () => {
@@ -587,19 +754,20 @@ export function useStudio() {
 
     if (sessionRef.current?.isLive()) {
       const topic = memoryRef.current[memoryRef.current.length - 1];
-      const visionHint =
+      sessionRef.current.triggerAutonomousSpeech(
         visionSourceRef.current !== 'none'
           ? 'Look at what is on the live video feed right now and react naturally.'
           : topic
             ? `Follow up naturally on "${topic}".`
-            : 'Check in like a best friend after a brief silence.';
-      sessionRef.current.triggerAutonomousSpeech(visionHint);
+            : 'Check in like a best friend after a brief silence.',
+      );
       lastActivityRef.current = Date.now();
       return;
     }
 
     busyRef.current = true;
     try {
+      commandYukiGoTo('center', 'Walking over to say hi');
       await runTextEntity('yuki', 'initiate', { unprompted: true });
     } catch (err) {
       console.warn('[Animate] Talk-first skipped:', err);
@@ -609,7 +777,6 @@ export function useStudio() {
     }
   }, [runTextEntity]);
 
-  // First greeting or "welcome back" when opening the studio.
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const last = messagesRef.current[messagesRef.current.length - 1];
@@ -617,34 +784,33 @@ export function useStudio() {
       if (!last || (settingsRef.current.talkFirst && awayMinutes >= 20)) {
         void initiateConversation();
       }
-    }, 1000);
+    }, 1100);
     return () => window.clearTimeout(timer);
   }, [initiateConversation]);
 
-  // Autonomous talk-first pulse: Yuki can speak first when quiet.
   useEffect(() => {
     const id = window.setInterval(() => {
       const s = settingsRef.current;
-      if (!s.talkFirst || busyRef.current || document.visibilityState !== 'visible') return;
+      if (!s.talkFirst || busyRef.current || aiDialogueActiveRef.current || document.visibilityState !== 'visible') {
+        return;
+      }
       const msgs = messagesRef.current;
       if (msgs.length === 0 || trailingUnpromptedCount(msgs) >= MAX_UNPROMPTED_STREAK) return;
-
       const quietMs = Date.now() - Math.max(lastActivityRef.current, msgs[msgs.length - 1].createdAt);
       const targetMs = s.idleMinutes * 60000 * (0.85 + Math.random() * 0.45);
-      if (quietMs >= targetMs) {
-        void initiateConversation();
-      }
+      if (quietMs >= targetMs) void initiateConversation();
     }, 15000);
     return () => window.clearInterval(id);
   }, [initiateConversation]);
 
-  // Cleanup media streams on unmount.
   useEffect(() => {
     return () => {
       aiDialogueActiveRef.current = false;
       micRef.current?.stop();
       videoRef.current?.stop();
+      observerRef.current?.stop();
       sessionRef.current?.disconnect();
+      ue5Ref.current?.disconnect();
       playerRef.current?.dispose();
     };
   }, []);
@@ -654,6 +820,56 @@ export function useStudio() {
     setMcpStatus(status);
     return status;
   }, []);
+
+  const connectExternalVisitor = useCallback(
+    async (params?: { url?: string; token?: string; name?: string; tool?: string }) => {
+      const res = await externalMcpVisitor.connect({
+        url: params?.url ?? settingsRef.current.visitorMcpUrl,
+        token: params?.token ?? settingsRef.current.visitorMcpToken,
+        preferredName: params?.name ?? settingsRef.current.visitorMcpName,
+        preferredTool: params?.tool ?? settingsRef.current.visitorMcpTool,
+      });
+      setVisitorState(res);
+      if (res.connected) {
+        spatialAudio.playChime(587.33);
+        commandYukiGoTo('visitor', `Greeting ${res.name}`);
+        pushMessage('system', `Dimensional MCP Portal opened — ${res.name} entered Yuki's world!`);
+      }
+      return res;
+    },
+    [pushMessage],
+  );
+
+  const disconnectExternalVisitor = useCallback(() => {
+    externalMcpVisitor.disconnect();
+    setVisitorState(externalMcpVisitor.getState());
+  }, []);
+
+  const connectUe5 = useCallback((url?: string) => {
+    const target = (url ?? settingsRef.current.ue5SignallingUrl).trim();
+    ue5Ref.current?.connect(target);
+  }, []);
+
+  const disconnectUe5 = useCallback(() => {
+    ue5Ref.current?.disconnect();
+  }, []);
+
+  const toggleSpatialAudio = useCallback(() => {
+    const next = !settingsRef.current.spatialAudioOn;
+    spatialAudio.setEnabled(next);
+    spatialAudio.setWeather(settingsRef.current.weather);
+    setSettings((prev) => ({ ...prev, spatialAudioOn: next }));
+  }, [setSettings]);
+
+  const cycleWeather = useCallback(() => {
+    const order: WeatherTheme[] = ['cyber_night', 'golden_dusk', 'neon_rain', 'sakura_dawn'];
+    setSettings((prev) => {
+      const idx = order.indexOf(prev.weather);
+      const next = order[(idx + 1) % order.length];
+      spatialAudio.setWeather(next);
+      return { ...prev, weather: next };
+    });
+  }, [setSettings]);
 
   const loadVrmFile = useCallback((file: File) => {
     setVrmUrl((prev) => {
@@ -704,12 +920,7 @@ export function useStudio() {
 
   const getVocalAmplitude = useCallback((): number => {
     const liveAmp = playerRef.current?.getAmplitude() ?? 0;
-    if (liveAmp > 0.01) return liveAmp;
-    return 0;
-  }, []);
-
-  const getMicLevel = useCallback((): number => {
-    return micRef.current?.getInputLevel() ?? 0;
+    return liveAmp > 0.01 ? liveAmp : 0;
   }, []);
 
   const noteActivity = useCallback(() => {
@@ -736,12 +947,17 @@ export function useStudio() {
     liveCaption,
     zoharWhisper,
     mcpStatus,
+    visitorState,
+    ue5State,
+    ue5Detail,
+    ue5Stream,
     vrmUrl,
     vrmName,
     startLive,
     stopLive,
     startAiDialogue,
     stopAiDialogue,
+    reactToLiveStream,
     toggleMic,
     toggleCamera,
     flipCamera,
@@ -750,13 +966,18 @@ export function useStudio() {
     sendMessage,
     initiateConversation,
     connectMCP: handleConnectMCP,
+    connectExternalVisitor,
+    disconnectExternalVisitor,
+    connectUe5,
+    disconnectUe5,
+    toggleSpatialAudio,
+    cycleWeather,
     loadVrmFile,
     clearVrm,
     clearChat,
     exportSoul,
     importSoul,
     getVocalAmplitude,
-    getMicLevel,
     noteActivity,
   };
 }

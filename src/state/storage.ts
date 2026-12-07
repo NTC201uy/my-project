@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { ExternalAiConfig, Speaker } from '../../shared/types';
+import type { WeatherTheme } from '../world/AtmosphereSky';
 import type { GpuQualityMode } from '../world/gpuTelemetry';
 
 export interface StudioMessage {
   id: string;
   role: Speaker;
+  speakerName?: string;
   content: string;
   createdAt: number;
   unprompted?: boolean;
@@ -20,12 +22,20 @@ export interface StudioSettings {
   zoharModel: string;
   externalZohar: ExternalAiConfig;
   gpuMode: GpuQualityMode;
+  weather: WeatherTheme;
+  spatialAudioOn: boolean;
+  streamAutoReact: boolean;
   talkFirst: boolean;
   idleMinutes: number;
   proactiveAudio: boolean;
   videoFps: number;
   mcpUrl: string;
   mcpToken: string;
+  visitorMcpUrl: string;
+  visitorMcpToken: string;
+  visitorMcpName: string;
+  visitorMcpTool: string;
+  ue5SignallingUrl: string;
   browserVoiceFallback: boolean;
 }
 
@@ -40,12 +50,20 @@ export const DEFAULT_SETTINGS: StudioSettings = {
     model: '',
   },
   gpuMode: 'auto',
+  weather: 'cyber_night',
+  spatialAudioOn: false,
+  streamAutoReact: true,
   talkFirst: true,
   idleMinutes: 3,
   proactiveAudio: true,
   videoFps: 1.5,
   mcpUrl: '',
   mcpToken: '',
+  visitorMcpUrl: '',
+  visitorMcpToken: '',
+  visitorMcpName: '',
+  visitorMcpTool: '',
+  ue5SignallingUrl: '',
   browserVoiceFallback: false,
 };
 
