@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 import {
   Camera,
   CameraOff,
+  Eye,
+  EyeOff,
   Mic,
   MicOff,
   Monitor,
@@ -18,6 +20,7 @@ import type { VisionSource } from '../vision/streamingVlmEngine';
 export default function CommandDock({
   liveState,
   visionSource,
+  yukiEyesOn,
   micOn,
   yukiConnected,
   twoAiActive,
@@ -28,11 +31,13 @@ export default function CommandDock({
   onToggleCamera,
   onFlipCamera,
   onToggleScreen,
+  onToggleYukiEyes,
   onToggleMic,
   onSend,
 }: {
   liveState: LiveState;
   visionSource: VisionSource;
+  yukiEyesOn: boolean;
   micOn: boolean;
   yukiConnected: boolean;
   twoAiActive: boolean;
@@ -43,6 +48,7 @@ export default function CommandDock({
   onToggleCamera: () => void;
   onFlipCamera: () => void;
   onToggleScreen: () => void;
+  onToggleYukiEyes: () => void;
   onToggleMic: () => void;
   onSend: (text: string) => void;
 }) {
@@ -138,6 +144,22 @@ export default function CommandDock({
             >
               {visionSource === 'screen' ? <Monitor className="h-4 w-4" /> : <MonitorOff className="h-4 w-4" />}
             </button>
+
+            {yukiConnected && (
+              <button
+                type="button"
+                onClick={onToggleYukiEyes}
+                aria-label="Toggle Yuki 3D Eyes POV"
+                title="Stream Yuki's own 3D First-Person Eyes into the Streaming VLM"
+                className={`rounded-xl border p-2 transition ${
+                  yukiEyesOn
+                    ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {yukiEyesOn ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+              </button>
+            )}
 
             {isLive && (
               <button
