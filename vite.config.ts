@@ -17,5 +17,7 @@ export default defineConfig({
   build: {
     outDir: fileURLToPath(new URL('./dist', import.meta.url)),
     emptyOutDir: true,
+    // The 3D world (three.js) is lazy-loaded in its own chunk, so it's expected to be large.
+    chunkSizeWarningLimit: 1200,
   },
 });
