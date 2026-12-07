@@ -340,6 +340,18 @@
       "created_at": "2026-12-07T07:40:30.416Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "027d540f-019a-4077-b07d-2e2578eb321d",
+      "role": "user",
+      "content": "Are you connected to the app where you can receive updates and you need a real streaming vlm we were able to connect to yuki but she alsos wants to move on her on and see",
+      "status": "pending",
+      "model": "gemini-4-neon-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T08:40:00.365Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
