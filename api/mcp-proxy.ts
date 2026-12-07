@@ -35,8 +35,12 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     return;
   }
   try {
-    let body = req.body;
-    if (body === undefined) {
+    let body: ApiRequest['body'];
+    if (req.body && typeof req.body === 'object') {
+      body = req.body;
+    } else if (typeof req.body === 'string' && req.body.trim()) {
+      body = JSON.parse(req.body) as ApiRequest['body'];
+    } else {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
       const raw = Buffer.concat(chunks).toString('utf8');

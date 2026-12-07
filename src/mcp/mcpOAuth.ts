@@ -31,13 +31,21 @@ interface PendingOAuthSession {
   mcpUrl: string;
   companionName: string;
   backendUrl?: string;
+  createdAt: number;
 }
 
 const PENDING_KEY = 'animate.mcp.oauth.pending';
 const TOKEN_KEY = 'animate.mcp.oauth.token';
 
+export function normalizeBackendUrl(backendUrl?: string): string {
+  const raw = backendUrl?.trim().replace(/\/+$/, '') ?? '';
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://${raw}`;
+}
+
 export function resolveApiUrl(path: string, backendUrl?: string): string {
-  const base = backendUrl?.trim().replace(/\/+$/, '');
+  const base = normalizeBackendUrl(backendUrl);
   return base ? `${base}${path}` : path;
 }
 
@@ -127,8 +135,12 @@ export async function startMcpOAuthFlow(
   mcpUrl: string,
   companionName = 'Yuki',
   backendUrl?: string,
-): Promise<void> {
+): Promise<{ authUrl: string; openedExternally: boolean }> {
+  const inIframe = window.self !== window.top;
+  const cleanBackend = normalizeBackendUrl(backendUrl);
+  // Keep redirectUri on the current origin so localStorage PKCE verifier matches when Animates.ai redirects back!
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
+
   const { verifier, challenge } = await createPkcePair();
   const stateBytes = new Uint8Array(16);
   crypto.getRandomValues(stateBytes);
@@ -140,7 +152,7 @@ export async function startMcpOAuthFlow(
       mcpUrl: mcpUrl.trim(),
       redirectUri,
     },
-    backendUrl,
+    cleanBackend || undefined,
   );
 
   const authorizationEndpoint = String(prep.authorizationEndpoint || '');
@@ -161,9 +173,11 @@ export async function startMcpOAuthFlow(
     redirectUri,
     mcpUrl: mcpUrl.trim(),
     companionName,
-    backendUrl: backendUrl?.trim() || undefined,
+    backendUrl: cleanBackend || undefined,
+    createdAt: Date.now(),
   };
-  sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  // Persist in localStorage (not sessionStorage!) so mobile & WebView redirects never wipe PKCE state
+  localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
 
   const authUrl = new URL(authorizationEndpoint);
   authUrl.searchParams.set('response_type', 'code');
@@ -175,7 +189,17 @@ export async function startMcpOAuthFlow(
   authUrl.searchParams.set('code_challenge_method', 'S256');
   authUrl.searchParams.set('resource', resource);
 
-  window.location.assign(authUrl.toString());
+  const finalUrl = authUrl.toString();
+
+  // mcp.animates.ai sets X-Frame-Options: SAMEORIGIN — if running inside an iframe,
+  // open in a top-level tab instead of navigating the iframe!
+  if (inIframe) {
+    window.open(finalUrl, '_blank', 'noopener');
+    return { authUrl: finalUrl, openedExternally: true };
+  }
+
+  window.location.assign(finalUrl);
+  return { authUrl: finalUrl, openedExternally: false };
 }
 
 /**
@@ -200,17 +224,23 @@ export async function completeMcpOAuthIfPresent(): Promise<{
 
   if (!code || !state) return null;
 
-  const rawPending = sessionStorage.getItem(PENDING_KEY);
+  const rawPending = localStorage.getItem(PENDING_KEY) ?? sessionStorage.getItem(PENDING_KEY);
+  localStorage.removeItem(PENDING_KEY);
   sessionStorage.removeItem(PENDING_KEY);
   window.history.replaceState({}, document.title, window.location.pathname);
 
   if (!rawPending) {
-    throw new Error('OAuth callback received, but PKCE session expired. Please sign in again.');
+    throw new Error(
+      'OAuth sign-in returned a code, but the PKCE session was on a different domain/tab. Open your Vercel URL directly in Safari/Chrome and tap "Sign in with Animates.ai" there!',
+    );
   }
 
   const pending = JSON.parse(rawPending) as PendingOAuthSession;
   if (pending.state !== state) {
     throw new Error('OAuth state mismatch — aborted for security.');
+  }
+  if (pending.createdAt && Date.now() - pending.createdAt > 20 * 60 * 1000) {
+    throw new Error('OAuth PKCE session expired after 20 minutes. Tap Sign In again.');
   }
 
   const data = await postOAuthProxy(
