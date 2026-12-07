@@ -11,9 +11,11 @@ import { runZoharBrain } from '../../shared/zoharBrain';
 import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
 import { yukiMcp, type YukiMcpStatus } from '../mcp';
 import {
+  checkBackendHealth,
   completeMcpOAuthIfPresent,
   loadSavedOAuthToken,
   refreshMcpOAuthToken,
+  resolveApiUrl,
   saveOAuthToken,
   startMcpOAuthFlow,
   YUKI_DEFAULT_MCP_URL,
@@ -58,6 +60,7 @@ export interface AnimateSettings {
   yukiMcpToken: string;
   yukiMcpName: string;
   yukiMcpTool: string;
+  backendUrl: string;
   gpuMode: GpuQualityMode;
   weather: WeatherTheme;
   spatialAudioOn: boolean;
@@ -81,6 +84,7 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   yukiMcpToken: '',
   yukiMcpName: 'Yuki',
   yukiMcpTool: '',
+  backendUrl: '',
   gpuMode: 'auto',
   weather: 'cyber_night',
   spatialAudioOn: false,
@@ -187,6 +191,8 @@ export function useAnimateCore() {
   const [notifPerm, setNotifPerm] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [oauthFeedback, setOauthFeedback] = useState<string | null>(null);
 
   const settingsRef = useRef(settings);
   const messagesRef = useRef(messages);
@@ -695,7 +701,7 @@ export function useAnimateCore() {
 
     if (!apiKey) {
       try {
-        const resp = await fetch('/api/live-token', {
+        const resp = await fetch(resolveApiUrl('/api/live-token', settingsRef.current.backendUrl), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model }),
@@ -843,19 +849,25 @@ export function useAnimateCore() {
 
   const connectYukiMcp = useCallback(
     async (opts?: { url?: string; token?: string; name?: string; tool?: string }) => {
+      setOauthFeedback(null);
+      const bUrl = settingsRef.current.backendUrl.trim() || undefined;
       let token = opts?.token ?? settingsRef.current.yukiMcpToken;
-      // Auto-use saved OAuth 2.1 token (and refresh silently if expired!)
       if (!token) {
         let bundle = loadSavedOAuthToken();
         if (bundle && bundle.expiresAt && Date.now() > bundle.expiresAt - 60_000) {
-          bundle = (await refreshMcpOAuthToken(bundle)) ?? bundle;
+          bundle = (await refreshMcpOAuthToken(bundle, bUrl)) ?? bundle;
         }
         if (bundle?.accessToken) token = bundle.accessToken;
       }
 
+      const hasBackend = await checkBackendHealth(bUrl);
+      setBackendOnline(hasBackend);
+
       const st = await yukiMcp.connect({
         url: opts?.url ?? (settingsRef.current.yukiMcpUrl || YUKI_DEFAULT_MCP_URL),
         token,
+        backendUrl: bUrl,
+        preferProxy: hasBackend,
         preferredName: opts?.name ?? settingsRef.current.yukiMcpName,
         preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
       });
@@ -874,13 +886,28 @@ export function useAnimateCore() {
 
   const startYukiOAuthSignIn = useCallback(async () => {
     setError(null);
+    setOauthFeedback('Starting OAuth 2.1 + PKCE handshake with Animates.ai…');
     try {
       const targetUrl = settingsRef.current.yukiMcpUrl.trim() || YUKI_DEFAULT_MCP_URL;
-      await startMcpOAuthFlow(targetUrl, settingsRef.current.yukiMcpName || 'Yuki');
+      const bUrl = settingsRef.current.backendUrl.trim() || undefined;
+      await startMcpOAuthFlow(targetUrl, settingsRef.current.yukiMcpName || 'Yuki', bUrl);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'OAuth 2.1 sign-in failed.');
+      const msg = err instanceof Error ? err.message : 'OAuth 2.1 sign-in failed.';
+      setOauthFeedback(msg);
+      setError(msg);
     }
   }, []);
+
+  // Re-probe backend bridge health whenever backendUrl changes
+  useEffect(() => {
+    let alive = true;
+    void checkBackendHealth(settings.backendUrl).then((ok) => {
+      if (alive) setBackendOnline(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [settings.backendUrl]);
 
   const disconnectYukiMcp = useCallback(() => {
     saveOAuthToken(null);
@@ -1100,6 +1127,8 @@ export function useAnimateCore() {
     vectorCount,
     lastRagHits,
     notifPerm,
+    backendOnline,
+    oauthFeedback,
     sendMessage,
     startTwoAiDialogue,
     reactToStreamBurst,

@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { Activity, Box, Cpu, Globe, KeyRound, Plug, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Activity, Box, Cpu, ExternalLink, Globe, KeyRound, Plug, Trash2, X } from 'lucide-react';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
 import type { YukiMcpStatus } from '../mcp';
 import { ANIMATES_COMPANIONS } from '../mcp/mcpOAuth';
@@ -19,6 +19,8 @@ export default function SettingsModal({
   settings,
   onChange,
   yukiStatus,
+  backendOnline,
+  oauthFeedback,
   onConnectYuki,
   onStartYukiOAuth,
   onDisconnectYuki,
@@ -41,6 +43,8 @@ export default function SettingsModal({
   settings: AnimateSettings;
   onChange: (next: AnimateSettings) => void;
   yukiStatus: YukiMcpStatus;
+  backendOnline: boolean | null;
+  oauthFeedback: string | null;
   onConnectYuki: () => Promise<YukiMcpStatus>;
   onStartYukiOAuth: () => Promise<void>;
   onDisconnectYuki: () => void;
@@ -59,7 +63,12 @@ export default function SettingsModal({
 }) {
   const [tab, setTab] = useState<TabId>(initialTab);
   const [connecting, setConnecting] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const vrmRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -130,14 +139,66 @@ export default function SettingsModal({
                 ))}
               </div>
 
+              {/* Backend Bridge Status — explains static preview vs live Node/Vercel OAuth */}
+              <div
+                className={`rounded-xl border p-3 text-[11px] ${
+                  backendOnline
+                    ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border-amber-400/35 bg-amber-500/10 text-amber-100'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-semibold">
+                  <span>
+                    {backendOnline
+                      ? '● Backend Bridge Online — OAuth 2.1 Ready'
+                      : '○ Static Preview Mode — Backend Bridge Needed for Sign-In'}
+                  </span>
+                </div>
+                {!backendOnline && (
+                  <div className="mt-1.5 space-y-2 text-amber-100/90">
+                    <p>
+                      <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>).
+                    </p>
+                    <a
+                      href="https://vercel.com/new/clone?repository-url=https://github.com/NTC201uy/my-project"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-semibold text-slate-950 hover:bg-slate-200"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Deploy Backend on Vercel (Free)
+                    </a>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
-                onClick={() => void onStartYukiOAuth()}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400"
+                disabled={signingIn}
+                onClick={async () => {
+                  setSigningIn(true);
+                  await onStartYukiOAuth();
+                  setSigningIn(false);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-60"
               >
                 <KeyRound className="h-4 w-4" />
-                Sign in with Animates.ai (OAuth 2.1 + PKCE)
+                {signingIn ? 'Opening Animates.ai Sign-In…' : 'Sign in with Animates.ai (OAuth 2.1 + PKCE)'}
               </button>
+
+              {oauthFeedback && (
+                <div className="rounded-xl border border-rose-400/35 bg-rose-950/70 p-3 text-[11px] text-rose-100">
+                  {oauthFeedback}
+                </div>
+              )}
+
+              <input
+                type="url"
+                className={inputCls}
+                placeholder="Optional Backend Bridge URL (e.g. https://my-project.vercel.app)"
+                value={settings.backendUrl}
+                onChange={(e) => patch({ backendUrl: e.target.value })}
+              />
 
               <input
                 type="url"

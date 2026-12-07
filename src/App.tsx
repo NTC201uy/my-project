@@ -341,9 +341,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Error Toast */}
+      {/* Error Toast (z-[60] so it always appears ABOVE Settings/Drawers!) */}
       {core.error && (
-        <div className="pointer-events-auto fixed top-36 right-4 left-4 z-30 flex justify-center">
+        <div className="pointer-events-auto fixed top-36 right-4 left-4 z-[60] flex justify-center">
           <div role="alert" className="flex max-w-lg items-center gap-3 rounded-2xl border border-rose-400/35 bg-rose-950/90 px-4 py-2.5 text-xs text-rose-100 shadow-2xl backdrop-blur-md">
             <span className="flex-1">{core.error}</span>
             <button
@@ -447,6 +447,8 @@ export default function App() {
         settings={core.settings}
         onChange={core.setSettings}
         yukiStatus={core.yukiStatus}
+        backendOnline={core.backendOnline}
+        oauthFeedback={core.oauthFeedback}
         onConnectYuki={core.connectYukiMcp}
         onStartYukiOAuth={core.startYukiOAuthSignIn}
         onDisconnectYuki={core.disconnectYukiMcp}

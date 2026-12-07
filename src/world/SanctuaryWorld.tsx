@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { MeshReflectorMaterial } from '@react-three/drei';
 import * as THREE from 'three';
@@ -6,7 +6,7 @@ import { spatialAudio } from '../vision/audioPipeline';
 import { createHexPbrMaps } from './pbrAndSky';
 import { physicsArtifacts, stepPhysicsArtifacts } from './physicsAndNav';
 
-export default function SanctuaryWorld({
+const SanctuaryWorld = memo(function SanctuaryWorld({
   pillarCount,
   reflectorRes,
   twoAisLive,
@@ -26,6 +26,10 @@ export default function SanctuaryWorld({
   const outerRingRef = useRef<THREE.Mesh>(null);
   const propMeshRefs = useRef<Array<THREE.Mesh | null>>([]);
   const pbr = useMemo(() => createHexPbrMaps(), []);
+  const propEmissives = useMemo(
+    () => physicsArtifacts.map((p) => new THREE.Color(p.color[0] * 0.45, p.color[1] * 0.45, p.color[2] * 0.45)),
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -302,7 +306,7 @@ export default function SanctuaryWorld({
           )}
           <meshStandardMaterial
             color="#0f172a"
-            emissive={new THREE.Color(prop.color[0] * 0.45, prop.color[1] * 0.45, prop.color[2] * 0.45)}
+            emissive={propEmissives[idx]}
             emissiveIntensity={2.2}
             metalness={0.75}
             roughness={0.18}
@@ -311,4 +315,6 @@ export default function SanctuaryWorld({
       ))}
     </group>
   );
-}
+});
+
+export default SanctuaryWorld;

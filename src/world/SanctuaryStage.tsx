@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, OrbitControls, Sparkles, Stars, TransformControls } from '@react-three/drei';
 import * as THREE from 'three';
@@ -201,7 +201,7 @@ export interface SanctuaryStageProps {
   getVocalAmplitude: () => number;
 }
 
-export default function SanctuaryStage(props: SanctuaryStageProps) {
+const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) {
   const [tier, setTier] = useState<ActiveQualityTier>('balanced');
   const [selectedObj, setSelectedObj] = useState<THREE.Object3D | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -380,4 +380,6 @@ export default function SanctuaryStage(props: SanctuaryStageProps) {
       />
     </Canvas>
   );
-}
+});
+
+export default SanctuaryStage;
