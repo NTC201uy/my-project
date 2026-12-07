@@ -112,6 +112,18 @@
       "created_at": "2026-12-07T05:54:23.805Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "c711a2f5-6514-45db-bcb4-7f59f5ec14c5",
+      "role": "agent",
+      "content": "Your weekly Google allowance for this model is used up.\nIt comes back in about 5 hours.\nTwo ways to keep going now:\n- Pick another model in the app — each family has its own allowance, and the picker shows what's left.\n- Get more from Google: https://antigravity.google/g1-upgrade",
+      "status": "error",
+      "model": "claude-opus-5-5-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "eecb7c32-198d-4189-bf25-cd6290710200",
+      "created_at": "2026-12-07T05:55:20.142Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
