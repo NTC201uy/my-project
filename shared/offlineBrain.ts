@@ -182,6 +182,14 @@ export function runOfflineBrain(req: BrainRequest): {
   if (req.action === 'initiate') {
     return { reply: initiateOffline(req) };
   }
+  if (req.action === 'stream_react') {
+    return {
+      reply:
+        req.entity === 'yuki'
+          ? "Ooh wait—something just moved on the live screen! Add a Gemini key in Settings and I'll react to every single visual detail in real time!"
+          : 'I caught that frame shift on the center monitor too, Yuki. Once live vision is keyed in, both of us can analyze every frame together.',
+    };
+  }
   if (req.action === 'dialogue') {
     return { reply: dialogueOffline(req) };
   }
