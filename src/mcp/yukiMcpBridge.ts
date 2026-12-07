@@ -250,14 +250,23 @@ export class YukiMcpBridge {
     return this.rpc('tools/call', { name, arguments: args });
   }
 
-  /** Sends a direct message from Zohar (plus live visual context) to Yuki through her MCP connector! */
-  async sendToYuki(messageWithContext: string): Promise<string> {
+  /** Sends a direct message (plus live visual & spatial context, and optional JPEG frame if her MCP schema accepts one) to Yuki! */
+  async sendToYuki(messageWithContext: string, opts?: { imageBase64?: string }): Promise<string> {
     if (!this.status.connected || !this.status.talkTool) {
       throw new Error('Yuki is not connected through her MCP connector (or exposes no callable chat tool).');
     }
-    const raw = await this.callTool(this.status.talkTool, {
+    const args: Record<string, unknown> = {
       [this.status.talkArgKey]: messageWithContext,
-    });
+    };
+    if (opts?.imageBase64) {
+      const toolDef = this.status.tools.find((t) => t.name === this.status.talkTool);
+      const props = (toolDef?.inputSchema?.properties ?? {}) as Record<string, unknown>;
+      const imgKey = Object.keys(props).find((k) => /^(image|image_url|frame|vision|screenshot|photo)$/i.test(k));
+      if (imgKey) {
+        args[imgKey] = `data:image/jpeg;base64,${opts.imageBase64}`;
+      }
+    }
+    const raw = await this.callTool(this.status.talkTool, args);
     return extractMcpText(raw);
   }
 

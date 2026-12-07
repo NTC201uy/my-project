@@ -21,6 +21,7 @@ import {
   type PlayableActor,
 } from './physicsAndNav';
 import SanctuaryWorld from './SanctuaryWorld';
+import YukiEyeCam from './YukiEyeCam';
 import YukiPortalAvatar from './YukiPortalAvatar';
 import ZoharAvatar from './ZoharAvatar';
 
@@ -179,6 +180,10 @@ export interface SanctuaryStageProps {
   yukiName: string;
   twoAiDialogueActive: boolean;
   videoElement: HTMLVideoElement | null;
+  yukiEyeCanvas: HTMLCanvasElement | null;
+  yukiEyesActive: boolean;
+  yukiFreeWill: boolean;
+  onYukiEyeCanvas: (canvas: HTMLCanvasElement | null) => void;
   vision: VisionTelemetry;
   liveConnected: boolean;
   memoryCount: number;
@@ -298,6 +303,7 @@ const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) 
       >
         <CommandWorkstation
           videoElement={props.videoElement}
+          eyeCanvas={props.yukiEyeCanvas}
           vision={props.vision}
           liveConnected={props.liveConnected}
           gpuMetrics={props.gpuMetrics}
@@ -332,7 +338,9 @@ const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) 
         name={props.yukiName}
         speaking={props.speaking === 'yuki_mcp'}
         thinking={props.thinking === 'yuki_mcp'}
+        zoharSpeaking={props.speaking === 'zohar'}
         watchingVision={watchingVision}
+        freeWill={props.yukiFreeWill}
         playable={playMode && props.activeActor === 'yuki' && props.yukiConnected}
         selectable={moveMode && props.yukiConnected}
         selected={moveMode && props.selectedId === 'yuki'}
@@ -341,6 +349,12 @@ const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) 
           setSelectedObj(obj);
         }}
         vrmUrl={props.vrmUrl}
+      />
+
+      <YukiEyeCam
+        active={props.yukiEyesActive}
+        yukiConnected={props.yukiConnected}
+        onEyeCanvasReady={props.onYukiEyeCanvas}
       />
 
       {props.customProps.map((item) => (

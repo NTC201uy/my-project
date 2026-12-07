@@ -8,10 +8,15 @@ import { edgePresence } from '../newtech/edgePresence';
 import { spatialAudio } from '../vision/audioPipeline';
 import {
   avatarAutonomy,
+  commandAvatarEmote,
+  commandAvatarGoTo,
+  commandAvatarLookAt,
+  commandAvatarWander,
   commandToggleGrab,
   gameInput,
   getFloorHeight,
   liveCoords,
+  physicsArtifacts,
   resolveCollisions,
 } from './physicsAndNav';
 
@@ -20,7 +25,9 @@ interface YukiPortalAvatarProps {
   name: string;
   speaking: boolean;
   thinking: boolean;
+  zoharSpeaking: boolean;
   watchingVision: boolean;
+  freeWill: boolean;
   playable: boolean;
   selectable: boolean;
   selected: boolean;
@@ -28,13 +35,20 @@ interface YukiPortalAvatarProps {
   vrmUrl: string | null;
 }
 
+function wrapAngle(a: number): number {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
+}
+
 /**
- * Dimensional MCP Portal for Yuki (AI #2):
- * - When Yuki's MCP connector is NOT connected: displays the glowing standby MCP Portal
- *   so Animate is 100% honest that only 1 AI (Zohar) is active.
- * - The moment Yuki connects via MCP: Yuki's sculpted hierarchical 3D rig (with spring-physics
- *   hair & coat-tail, articulated walk/run/jump/wave/sit/work animations, or uploaded .vrm!)
- *   materializes right out of the portal as AI #2!
+ * Dimensional MCP Portal + Autonomous Embodied Avatar for Yuki (AI #2):
+ * - Disconnected: honest glowing standby MCP Portal (1 AI active: Zohar).
+ * - Connected via MCP: Yuki materializes with FULL autonomous movement & sight:
+ *   - Walks, climbs stairs, sits at the workstation to watch streams, inspects/grabs glowing orbs,
+ *     turns her head & eyes toward Zohar, the screen, or the horizon, and responds immediately
+ *     to her own self-directed MCP movement choices — while yielding cleanly to WASD/joystick!
  */
 const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function YukiPortalAvatar(
   {
@@ -42,7 +56,9 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     name,
     speaking,
     thinking,
+    zoharSpeaking,
     watchingVision,
+    freeWill,
     playable,
     selectable,
     selected,
@@ -60,6 +76,8 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
   };
 
   const [vrm, setVrm] = useState<VRM | null>(null);
+  const [intentLabel, setIntentLabel] = useState('exploring');
+  const lastIntentSync = useRef(0);
 
   const portalRing = useRef<THREE.Mesh>(null);
   const pelvis = useRef<THREE.Group>(null);
@@ -93,7 +111,15 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
   const materializeScale = useRef(connected ? 1 : 0.05);
 
   useEffect(() => {
-    if (connected) materializeScale.current = 0.05;
+    avatarAutonomy.freeWill = freeWill;
+  }, [freeWill]);
+
+  useEffect(() => {
+    if (connected) {
+      materializeScale.current = 0.05;
+      avatarAutonomy.nextWanderAt = performance.now() + 3500;
+      avatarAutonomy.currentIntent = 'arrived via MCP';
+    }
   }, [connected]);
 
   useEffect(() => {
@@ -125,13 +151,14 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
   useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05);
     const t = clock.elapsedTime;
+    const nowMs = performance.now();
     if (portalRing.current) portalRing.current.rotation.z += dt * (connected ? 1.5 : 0.65);
 
     if (!connected) return;
     const root = localRef.current;
     if (!root) return;
 
-    // Smooth zero-hitch materialization when Yuki arrives via MCP!
+    // Smooth zero-hitch materialization when Yuki arrives via MCP
     if (materializeScale.current < 0.999) {
       materializeScale.current += (1 - materializeScale.current) * Math.min(1, dt * 6.5);
       if (pelvis.current) pelvis.current.scale.setScalar(materializeScale.current);
@@ -139,15 +166,58 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       pelvis.current.scale.setScalar(1);
     }
 
-    if (avatarAutonomy.activeEmote !== 'idle' && performance.now() > avatarAutonomy.emoteUntil) {
+    if (avatarAutonomy.activeEmote !== 'idle' && nowMs > avatarAutonomy.emoteUntil) {
       avatarAutonomy.activeEmote = 'idle';
+    }
+    if (avatarAutonomy.lookTarget !== 'auto' && avatarAutonomy.lookUntil > 0 && nowMs > avatarAutonomy.lookUntil) {
+      avatarAutonomy.lookTarget = 'auto';
     }
 
     const playerMoving = playable && Math.hypot(gameInput.x, gameInput.y) > 0.06;
     if (playerMoving) {
       avatarAutonomy.route = [];
+      avatarAutonomy.lastHumanControlAt = nowMs;
+      avatarAutonomy.currentIntent = 'manual control';
       if (avatarAutonomy.activeEmote === 'sit' || avatarAutonomy.activeEmote === 'work') {
         avatarAutonomy.activeEmote = 'idle';
+      }
+    }
+
+    // Autonomous Free-Will Exploration & Curiosity Brain (runs organically when human isn't steering!)
+    const humanCooldownDone = nowMs - avatarAutonomy.lastHumanControlAt > 10_000;
+    if (
+      freeWill &&
+      !playerMoving &&
+      !selected &&
+      humanCooldownDone &&
+      avatarAutonomy.route.length === 0 &&
+      nowMs >= avatarAutonomy.nextWanderAt
+    ) {
+      // Schedule next autonomous decision 7–14s later
+      avatarAutonomy.nextWanderAt = nowMs + 7500 + Math.random() * 6500;
+      const roll = Math.random();
+      const distToPc = Math.hypot(root.position.x, root.position.z + 1.15);
+      const heldItem = physicsArtifacts.find((p) => p.heldBy === 'yuki');
+
+      if (heldItem && roll < 0.35) {
+        // Playfully toss the artifact she was holding!
+        commandToggleGrab('yuki', heldItem.id);
+        avatarAutonomy.currentIntent = `tossed ${heldItem.label}`;
+      } else if (watchingVision && distToPc > 2.2 && roll < 0.42) {
+        commandAvatarGoTo('computer', { intent: 'watching live stream' });
+      } else if (zoharSpeaking && roll < 0.5) {
+        commandAvatarGoTo('zohar', { intent: 'listening to Zohar' });
+      } else if (roll < 0.24) {
+        commandAvatarEmote('look_around', 5.0);
+        commandAvatarLookAt(roll < 0.12 ? 'sky' : 'zohar', 6);
+      } else if (roll < 0.44) {
+        const arts = ['orb', 'cube', 'prism'] as const;
+        const pick = arts[Math.floor(Math.random() * arts.length)];
+        commandAvatarGoTo(pick, { grab: Math.random() < 0.55 });
+      } else if (roll < 0.62) {
+        commandAvatarGoTo('zohar', { intent: 'checking in with Zohar' });
+      } else {
+        commandAvatarWander();
       }
     }
 
@@ -161,18 +231,23 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
         fwd.current.normalize();
         right.current.set(-fwd.current.z, 0, fwd.current.x);
 
-        dir.current.set(0, 0, 0).addScaledVector(fwd.current, gameInput.y).addScaledVector(right.current, gameInput.x).normalize();
+        dir.current
+          .set(0, 0, 0)
+          .addScaledVector(fwd.current, gameInput.y)
+          .addScaledVector(right.current, gameInput.x)
+          .normalize();
         curSpd = (gameInput.sprint ? 6.6 : 3.7) * mag;
-        const res = resolveCollisions(root.position.x + dir.current.x * curSpd * dt, root.position.z + dir.current.z * curSpd * dt, root.position.y);
+        const res = resolveCollisions(
+          root.position.x + dir.current.x * curSpd * dt,
+          root.position.z + dir.current.z * curSpd * dt,
+          root.position.y,
+        );
         if (getFloorHeight(res.x, res.z) !== null) {
           root.position.x = res.x;
           root.position.z = res.z;
         }
         const ty = Math.atan2(dir.current.x, dir.current.z);
-        let df = ty - root.rotation.y;
-        while (df > Math.PI) df -= Math.PI * 2;
-        while (df < -Math.PI) df += Math.PI * 2;
-        root.rotation.y += df * Math.min(1, dt * 12);
+        root.rotation.y += wrapAngle(ty - root.rotation.y) * Math.min(1, dt * 12);
       }
       if (gameInput.jumpQueued && airY.current <= 0.005) {
         velY.current = 5.8;
@@ -186,38 +261,59 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       const dx = pt.x - root.position.x;
       const dz = pt.z - root.position.z;
       const d = Math.hypot(dx, dz);
-      if (d < 0.25) {
+      if (d < 0.28) {
         avatarAutonomy.route.shift();
         if (avatarAutonomy.route.length === 0) {
           if (avatarAutonomy.grabOnArrive) {
             avatarAutonomy.grabOnArrive = false;
-            commandToggleGrab('yuki');
+            commandToggleGrab('yuki', avatarAutonomy.targetArtifactId);
+            avatarAutonomy.targetArtifactId = null;
           }
           if (avatarAutonomy.arriveEmote !== 'idle') {
             avatarAutonomy.activeEmote = avatarAutonomy.arriveEmote;
             avatarAutonomy.emoteUntil =
               avatarAutonomy.arriveEmote === 'sit' || avatarAutonomy.arriveEmote === 'work'
-                ? Infinity
-                : performance.now() + 4500;
+                ? nowMs + 14_000
+                : nowMs + 5000;
           }
+          avatarAutonomy.nextWanderAt = Math.max(avatarAutonomy.nextWanderAt, nowMs + 6500);
         }
       } else {
-        curSpd = 3.1;
-        const res = resolveCollisions(root.position.x + (dx / d) * curSpd * dt, root.position.z + (dz / d) * curSpd * dt, root.position.y);
-        root.position.x = res.x;
-        root.position.z = res.z;
+        curSpd = 2.85;
+        const res = resolveCollisions(
+          root.position.x + (dx / d) * curSpd * dt,
+          root.position.z + (dz / d) * curSpd * dt,
+          root.position.y,
+        );
+        if (getFloorHeight(res.x, res.z) !== null) {
+          root.position.x = res.x;
+          root.position.z = res.z;
+        } else {
+          // If an obstacle blocked this waypoint, cleanly skip to next
+          avatarAutonomy.route.shift();
+        }
         const ty = Math.atan2(dx, dz);
-        let df = ty - root.rotation.y;
-        while (df > Math.PI) df -= Math.PI * 2;
-        while (df < -Math.PI) df += Math.PI * 2;
-        root.rotation.y += df * Math.min(1, dt * 9);
+        root.rotation.y += wrapAngle(ty - root.rotation.y) * Math.min(1, dt * 8.5);
       }
     } else if (!playerMoving && !selected && avatarAutonomy.route.length === 0) {
-      const ty = avatarAutonomy.finalYaw ?? (watchingVision ? -2.3 : -0.65);
-      let df = ty - root.rotation.y;
-      while (df > Math.PI) df -= Math.PI * 2;
-      while (df < -Math.PI) df += Math.PI * 2;
-      root.rotation.y += df * 0.06;
+      // Smoothly orient body toward whoever/whatever Yuki is interested in!
+      let ty = avatarAutonomy.finalYaw;
+      if (ty === null) {
+        if (avatarAutonomy.lookTarget === 'screen' || watchingVision) {
+          ty = Math.atan2(0 - root.position.x, -2.95 - root.position.z);
+        } else if (avatarAutonomy.lookTarget === 'zohar' || zoharSpeaking) {
+          ty = Math.atan2(liveCoords.zoharPos.x - root.position.x, liveCoords.zoharPos.z - root.position.z);
+        } else if (avatarAutonomy.lookTarget === 'orb' || avatarAutonomy.lookTarget === 'cube' || avatarAutonomy.lookTarget === 'prism') {
+          const map = { orb: 'quantum-orb', cube: 'holo-cube', prism: 'solar-prism' } as const;
+          const art = physicsArtifacts.find((p) => p.id === map[avatarAutonomy.lookTarget as 'orb' | 'cube' | 'prism']);
+          ty = art ? Math.atan2(art.pos.x - root.position.x, art.pos.z - root.position.z) : -0.65;
+        } else if (avatarAutonomy.lookTarget === 'user') {
+          ty = Math.atan2(camera.position.x - root.position.x, camera.position.z - root.position.z);
+        } else {
+          ty = Math.atan2(liveCoords.zoharPos.x - root.position.x, liveCoords.zoharPos.z - root.position.z);
+        }
+      }
+      root.rotation.y += wrapAngle(ty - root.rotation.y) * 0.055;
     }
 
     if (airY.current > 0 || velY.current > 0) {
@@ -234,6 +330,14 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     liveCoords.yukiPos.copy(root.position);
     liveCoords.yukiYaw = root.rotation.y;
 
+    // Sync lightweight UI intent badge every ~0.6s without unnecessary React re-renders
+    if (nowMs - lastIntentSync.current > 600) {
+      lastIntentSync.current = nowMs;
+      if (avatarAutonomy.currentIntent !== intentLabel) {
+        setIntentLabel(avatarAutonomy.currentIntent);
+      }
+    }
+
     const moving = spdRef.current > 0.35;
     const air = airY.current > 0.05;
     if (moving && !air) {
@@ -245,31 +349,64 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       }
     }
 
+    // Dynamic curious head gaze (also drives YukiEyeCam POV direction!)
+    const emote = moving ? 'idle' : avatarAutonomy.activeEmote;
+    let targetHeadY = 0;
+    let targetHeadX = 0;
+    if (emote === 'look_around') {
+      targetHeadY = Math.sin(t * 1.15) * 0.65;
+      targetHeadX = Math.sin(t * 0.7) * 0.16;
+    } else if (avatarAutonomy.lookTarget === 'sky') {
+      targetHeadY = Math.sin(t * 0.55) * 0.35;
+      targetHeadX = -0.26;
+    } else if (edgePresence.active) {
+      targetHeadY = edgePresence.gazeX * 0.45;
+      targetHeadX = -edgePresence.gazeY * 0.28;
+    } else {
+      // Natural lifelike eye/head curiosity micro-scanning
+      targetHeadY = Math.sin(t * 0.65) * 0.22;
+      targetHeadX = Math.sin(t * 0.45) * 0.07;
+    }
+
     const mouthOpen = speaking ? 0.35 + Math.abs(Math.sin(t * 12)) * 0.65 : 0;
     if (vrm) {
+      liveCoords.yukiHeadYaw += (targetHeadY - liveCoords.yukiHeadYaw) * 0.12;
+      liveCoords.yukiHeadPitch += (-targetHeadX - liveCoords.yukiHeadPitch) * 0.12;
       vrm.update(delta);
       vrm.expressionManager?.setValue('aa', mouthOpen);
       vrm.expressionManager?.setValue('blink', t % 4.3 < 0.12 ? 1 : 0);
       return;
     }
 
-    const emote = moving ? 'idle' : avatarAutonomy.activeEmote;
     const stride = moving && !air ? Math.sin(walkPhase.current) : 0;
     const mag = Math.min(1, spdRef.current / 4.4);
     const sit = emote === 'sit' || emote === 'work';
 
     if (pelvis.current) {
-      const py = sit ? -0.26 : emote === 'excited' ? Math.abs(Math.sin(t * 7.5)) * 0.15 : moving && !air ? Math.abs(Math.sin(walkPhase.current)) * 0.06 * mag : Math.sin(t * 1.6) * 0.02;
+      const py = sit
+        ? -0.26
+        : emote === 'excited'
+          ? Math.abs(Math.sin(t * 7.5)) * 0.15
+          : moving && !air
+            ? Math.abs(Math.sin(walkPhase.current)) * 0.06 * mag
+            : Math.sin(t * 1.6) * 0.02;
       pelvis.current.position.y += (py - pelvis.current.position.y) * 0.22;
       pelvis.current.rotation.x += ((moving ? 0.15 * mag : 0) - pelvis.current.rotation.x) * 0.16;
     }
     if (torso.current) torso.current.scale.set(1 + Math.sin(t * 2.1) * 0.014, 1, 1 + Math.sin(t * 2.1) * 0.014);
     if (head.current) {
-      const targetHeadY = edgePresence.active ? edgePresence.gazeX * 0.45 : 0;
-      const targetHeadX = edgePresence.active ? -edgePresence.gazeY * 0.28 : 0;
       head.current.rotation.y += (targetHeadY - head.current.rotation.y) * 0.12;
       head.current.rotation.x += (targetHeadX - head.current.rotation.x) * 0.12;
-      head.current.rotation.z += ((thinking ? Math.sin(t * 2.4) * 0.12 : speaking ? Math.sin(t * 3.8) * 0.045 : Math.sin(t * 0.7) * 0.02) - head.current.rotation.z) * 0.1;
+      head.current.rotation.z +=
+        ((thinking
+          ? Math.sin(t * 2.4) * 0.12
+          : speaking
+            ? Math.sin(t * 3.8) * 0.045
+            : Math.sin(t * 0.7) * 0.02) -
+          head.current.rotation.z) *
+        0.1;
+      liveCoords.yukiHeadYaw = head.current.rotation.y;
+      liveCoords.yukiHeadPitch = -head.current.rotation.x;
     }
     if (mouth.current) mouth.current.scale.set(1.2, 0.22 + mouthOpen * 1.15, 0.7);
     const blink = t % 4.1 < 0.12 ? 0.08 : 1;
@@ -320,6 +457,16 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     if (coatTail.current) coatTail.current.rotation.x = 0.12 + hairSway.current.p * 0.65;
   });
 
+  const statusTag = thinking
+    ? ' · thinking'
+    : speaking
+      ? ' · speaking'
+      : freeWill
+        ? ` · ${intentLabel}`
+        : playable
+          ? ' · P1'
+          : '';
+
   return (
     <group
       ref={setRefs}
@@ -342,7 +489,6 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       </mesh>
 
       {!connected ? (
-        /* Standby Dimensional Beacon: Honest indicator that Yuki has NOT entered via MCP yet */
         <group>
           <mesh position={[0, 1.15, 0]}>
             <cylinderGeometry args={[0.38, 0.52, 2.3, 24, 1, true]} />
@@ -369,7 +515,6 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       ) : vrm ? (
         <primitive object={vrm.scene} />
       ) : (
-        /* Materialized Sculpted Hierarchical Yuki (AI #2 via MCP!) */
         <group ref={pelvis}>
           <group ref={lLeg} position={[-0.11, 0.68, 0]}>
             <mesh position={[0, -0.17, 0]} castShadow><capsuleGeometry args={[0.068, 0.24, 8, 14]} /><meshStandardMaterial color="#1e1b4b" roughness={0.38} /></mesh>
@@ -437,7 +582,7 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
               }`}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 animate-pulse" />
-              {name} (AI #2 · MCP){playable ? ' · P1' : thinking ? ' · thinking' : speaking ? ' · speaking' : ''}
+              {name} (AI #2 · MCP){statusTag}
             </div>
           </Html>
         </group>

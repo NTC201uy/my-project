@@ -6,6 +6,7 @@ import type { GpuMetrics } from './GpuEngine';
 
 interface CommandWorkstationProps {
   videoElement: HTMLVideoElement | null;
+  eyeCanvas: HTMLCanvasElement | null;
   vision: VisionTelemetry;
   liveConnected: boolean;
   gpuMetrics: GpuMetrics;
@@ -17,6 +18,7 @@ interface CommandWorkstationProps {
 
 const CommandWorkstation = memo(function CommandWorkstation({
   videoElement,
+  eyeCanvas,
   vision,
   liveConnected,
   gpuMetrics,
@@ -40,7 +42,17 @@ const CommandWorkstation = memo(function CommandWorkstation({
     return t;
   }, [videoElement]);
 
+  const eyeTex = useMemo(() => {
+    if (!eyeCanvas) return null;
+    const t = new THREE.CanvasTexture(eyeCanvas);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.minFilter = THREE.LinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    return t;
+  }, [eyeCanvas]);
+
   useEffect(() => () => videoTex?.dispose(), [videoTex]);
+  useEffect(() => () => eyeTex?.dispose(), [eyeTex]);
 
   const leftCanvas = useMemo(() => {
     const c = document.createElement('canvas');
@@ -83,6 +95,10 @@ const CommandWorkstation = memo(function CommandWorkstation({
     if (fan1.current) fan1.current.rotation.z -= delta * fSpd;
     if (fan2.current) fan2.current.rotation.z -= delta * fSpd;
     if (fan3.current) fan3.current.rotation.z -= delta * fSpd;
+
+    if (eyeTex && vision.source === 'yuki_eyes') {
+      eyeTex.needsUpdate = true;
+    }
 
     if (t - lastDraw.current < 0.48) return;
     lastDraw.current = t;
@@ -215,7 +231,15 @@ const CommandWorkstation = memo(function CommandWorkstation({
     }
   });
 
-  const hasLiveVideo = Boolean(videoTex && vision.source !== 'none');
+  const activeScreenTex =
+    vision.source === 'yuki_eyes' && eyeTex
+      ? eyeTex
+      : videoTex && vision.source !== 'none'
+        ? videoTex
+        : centerStandby.tex;
+  const hasLiveVideo = Boolean(
+    (vision.source === 'yuki_eyes' && eyeTex) || (videoTex && vision.source !== 'none'),
+  );
 
   return (
     <group position={[0, 0, -2.6]}>
@@ -244,7 +268,7 @@ const CommandWorkstation = memo(function CommandWorkstation({
         </mesh>
         <mesh position={[0, 0, 0.04]}>
           <planeGeometry args={[2.44, 1.32]} />
-          <meshBasicMaterial map={hasLiveVideo && videoTex ? videoTex : centerStandby.tex} toneMapped={false} />
+          <meshBasicMaterial map={activeScreenTex} toneMapped={false} />
         </mesh>
         <mesh position={[0, -0.82, -0.05]}>
           <boxGeometry args={[0.24, 0.42, 0.1]} />
