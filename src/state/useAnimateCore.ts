@@ -1,0 +1,932 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  ConversationTurn,
+  EvolutionProposal,
+  WorldAction,
+  ZoharAction,
+  ZoharRequest,
+  ZoharResponse,
+} from '../../shared/types';
+import { runZoharBrain } from '../../shared/zoharBrain';
+import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
+import { yukiMcp, type YukiMcpStatus } from '../mcp';
+import { UE5PixelStreamClient, type Ue5StreamState } from '../streaming/ue5Bridge';
+import { LiveAudioPlayer, MicStreamer, spatialAudio } from '../vision/audioPipeline';
+import { ZoharLiveSession, type LiveState } from '../vision/liveVoiceSession';
+import {
+  INITIAL_VISION_TELEMETRY,
+  StreamingVlmEngine,
+  type VisionTelemetry,
+} from '../vision/streamingVlmEngine';
+import type { GpuQualityMode } from '../world/GpuEngine';
+import type { WeatherTheme } from '../world/pbrAndSky';
+import { commandAvatarEmote, commandAvatarGoTo } from '../world/physicsAndNav';
+
+export interface AnimateMessage extends ConversationTurn {
+  id: string;
+  createdAt: number;
+  live?: boolean;
+  twoAi?: boolean;
+  provider?: string;
+}
+
+export interface AnimateSettings {
+  geminiKey: string;
+  textModel: string;
+  liveModel: string;
+  visionFps: number; // 2, 4, or 8 FPS
+  streamAutoReact: boolean;
+  gpuVlmUrl: string;
+  yukiMcpUrl: string;
+  yukiMcpToken: string;
+  yukiMcpName: string;
+  yukiMcpTool: string;
+  gpuMode: GpuQualityMode;
+  weather: WeatherTheme;
+  spatialAudioOn: boolean;
+  browserVoice: boolean;
+  talkFirst: boolean;
+  idleMinutes: number;
+  ue5SignallingUrl: string;
+}
+
+export const DEFAULT_SETTINGS: AnimateSettings = {
+  geminiKey: '',
+  textModel: '',
+  liveModel: '',
+  visionFps: 4,
+  streamAutoReact: true,
+  gpuVlmUrl: '',
+  yukiMcpUrl: '',
+  yukiMcpToken: '',
+  yukiMcpName: 'Yuki',
+  yukiMcpTool: '',
+  gpuMode: 'auto',
+  weather: 'cyber_night',
+  spatialAudioOn: false,
+  browserVoice: false,
+  talkFirst: true,
+  idleMinutes: 3,
+  ue5SignallingUrl: '',
+};
+
+const STORE_PREFIX = 'animate.v4.';
+
+function loadKey<T>(k: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(STORE_PREFIX + k);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T;
+    if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) {
+      return { ...fallback, ...parsed };
+    }
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+function useSaved<T>(k: string, fallback: T) {
+  const [val, setVal] = useState<T>(() => loadKey(k, fallback));
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORE_PREFIX + k, JSON.stringify(val));
+    } catch {
+      // ignore quota/private mode
+    }
+  }, [k, val]);
+  return [val, setVal] as const;
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+let serverChatOk = true;
+
+async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<ZoharResponse> {
+  if (settings.geminiKey.trim()) {
+    return runZoharBrain(req, { apiKey: settings.geminiKey, model: settings.textModel });
+  }
+  if (serverChatOk) {
+    try {
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      });
+      const ct = r.headers.get('content-type') ?? '';
+      if (ct.includes('application/json')) {
+        const data = (await r.json()) as ZoharResponse & { error?: string };
+        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        return data;
+      }
+      serverChatOk = false;
+    } catch (err) {
+      if (err instanceof TypeError) serverChatOk = false;
+      else throw err;
+    }
+  }
+  return runZoharBrain(req, {});
+}
+
+export function useAnimateCore() {
+  const [settings, setSettings] = useSaved<AnimateSettings>('settings', DEFAULT_SETTINGS);
+  const [messages, setMessages] = useSaved<AnimateMessage[]>('messages', []);
+  const [memory, setMemory] = useSaved<string[]>('memory', []);
+  const [proposals, setProposals] = useSaved<EvolutionProposal[]>('proposals', []);
+
+  const [vision, setVision] = useState<VisionTelemetry>(INITIAL_VISION_TELEMETRY);
+  const [streamTimeline, setStreamTimeline] = useState<string[]>([]);
+  const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
+
+  const [yukiStatus, setYukiStatus] = useState<YukiMcpStatus>(yukiMcp.getStatus());
+  const [liveState, setLiveState] = useState<LiveState>('disconnected');
+  const [liveDetail, setLiveDetail] = useState('');
+  const [micOn, setMicOn] = useState(false);
+  const [liveCaption, setLiveCaption] = useState<{ speaker: 'user' | 'zohar'; text: string } | null>(null);
+
+  const [thinking, setThinking] = useState<'zohar' | 'yuki_mcp' | null>(null);
+  const [speaking, setSpeaking] = useState<'zohar' | 'yuki_mcp' | null>(null);
+  const [twoAiDialogueActive, setTwoAiDialogueActive] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [evolutionBanner, setEvolutionBanner] = useState<string | null>(null);
+
+  const [ue5State, setUe5State] = useState<Ue5StreamState>('disconnected');
+  const [ue5Detail, setUe5Detail] = useState('');
+  const [ue5Stream, setUe5Stream] = useState<MediaStream | null>(null);
+  const [vrmUrl, setVrmUrl] = useState<string | null>(null);
+  const [vrmName, setVrmName] = useState<string | null>(null);
+
+  const settingsRef = useRef(settings);
+  const messagesRef = useRef(messages);
+  const memoryRef = useRef(memory);
+  const proposalsRef = useRef(proposals);
+  const timelineRef = useRef(streamTimeline);
+  const yukiRef = useRef(yukiStatus);
+  const busyRef = useRef(false);
+  const twoAiRef = useRef(false);
+  const lastActivityRef = useRef(Date.now());
+  const speakTimerRef = useRef<number | null>(null);
+
+  const vlmRef = useRef<StreamingVlmEngine | null>(null);
+  const playerRef = useRef<LiveAudioPlayer | null>(null);
+  const micRef = useRef<MicStreamer | null>(null);
+  const liveSessionRef = useRef<ZoharLiveSession | null>(null);
+  const ue5Ref = useRef<UE5PixelStreamClient | null>(null);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    vlmRef.current?.setTargetFps(settings.visionFps);
+    vlmRef.current?.setAutoReact(settings.streamAutoReact);
+    spatialAudio.setWeather(settings.weather);
+  }, [settings]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+  useEffect(() => {
+    memoryRef.current = memory;
+  }, [memory]);
+  useEffect(() => {
+    proposalsRef.current = proposals;
+  }, [proposals]);
+  useEffect(() => {
+    timelineRef.current = streamTimeline;
+  }, [streamTimeline]);
+  useEffect(() => {
+    yukiRef.current = yukiStatus;
+  }, [yukiStatus]);
+
+  if (!vlmRef.current && typeof window !== 'undefined') vlmRef.current = new StreamingVlmEngine();
+  if (!micRef.current && typeof window !== 'undefined') micRef.current = new MicStreamer();
+  if (!playerRef.current && typeof window !== 'undefined') {
+    playerRef.current = new LiveAudioPlayer((playing) => {
+      setSpeaking((prev) => (playing ? 'zohar' : prev === 'zohar' ? null : prev));
+    });
+  }
+  if (!ue5Ref.current && typeof window !== 'undefined') {
+    ue5Ref.current = new UE5PixelStreamClient({
+      onStateChange: (s, d) => {
+        setUe5State(s);
+        setUe5Detail(d ?? '');
+      },
+      onRemoteStream: (s) => setUe5Stream(s),
+    });
+  }
+
+  const pushMsg = useCallback(
+    (
+      role: AnimateMessage['role'],
+      content: string,
+      opts?: { speakerName?: string; live?: boolean; twoAi?: boolean; provider?: string },
+    ) => {
+      const m: AnimateMessage = {
+        id: makeId(role),
+        role,
+        content,
+        speakerName: opts?.speakerName,
+        createdAt: Date.now(),
+        live: opts?.live,
+        twoAi: opts?.twoAi,
+        provider: opts?.provider,
+      };
+      messagesRef.current = [...messagesRef.current, m].slice(-200);
+      setMessages(messagesRef.current);
+      return m;
+    },
+    [setMessages],
+  );
+
+  const activeUpgradesList = useCallback(
+    () => proposalsRef.current.filter((p) => p.appliedLive).map((p) => `${p.title}: ${p.detail}`),
+    [],
+  );
+
+  const applyWorldAction = useCallback(
+    (act?: WorldAction) => {
+      if (!act) return;
+      if (act.goTo && yukiRef.current.connected) commandAvatarGoTo(act.goTo);
+      if (act.emote && yukiRef.current.connected) commandAvatarEmote(act.emote);
+      if (act.weather) setSettings((prev) => ({ ...prev, weather: act.weather! }));
+      ue5Ref.current?.sendUiInteraction({ type: 'world_action', ...act });
+    },
+    [setSettings],
+  );
+
+  const animateVoice = useCallback((who: 'zohar' | 'yuki_mcp', text: string) => {
+    if (speakTimerRef.current) window.clearTimeout(speakTimerRef.current);
+    setSpeaking(who);
+    ue5Ref.current?.sendUiInteraction({ type: 'speech', who, text, speaking: true });
+
+    if (settingsRef.current.browserVoice && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.pitch = who === 'yuki_mcp' ? 1.25 : 0.85;
+      u.rate = who === 'yuki_mcp' ? 1.05 : 0.96;
+      u.onend = () => setSpeaking((c) => (c === who ? null : c));
+      u.onerror = () => setSpeaking((c) => (c === who ? null : c));
+      window.speechSynthesis.speak(u);
+      return;
+    }
+    speakTimerRef.current = window.setTimeout(
+      () => setSpeaking((c) => (c === who ? null : c)),
+      Math.min(6000, 900 + text.length * 40),
+    );
+  }, []);
+
+  /** Runs Self-Evolution extraction & writes upgrade log for Antigravity! */
+  const runEvolutionCycle = useCallback(async () => {
+    try {
+      const res = await callZohar(
+        {
+          action: 'extract_evolution',
+          history: messagesRef.current.slice(-24),
+          memory: memoryRef.current,
+          activeUpgrades: activeUpgradesList(),
+          streamTimeline: timelineRef.current,
+          yukiConnected: yukiRef.current.connected,
+          yukiName: yukiRef.current.name,
+        },
+        settingsRef.current,
+      );
+      if (res.memory) setMemory(res.memory);
+      const newProps = res.proposals ?? [];
+      if (newProps.length > 0) {
+        const merged = [...proposalsRef.current];
+        const added: EvolutionProposal[] = [];
+        for (const p of newProps) {
+          if (!merged.some((e) => e.title.toLowerCase() === p.title.toLowerCase())) {
+            merged.push(p);
+            added.push(p);
+          }
+        }
+        if (added.length > 0) {
+          setProposals(merged.slice(-40));
+          setEvolutionBanner(`Self-evolved: ${added[0].title}`);
+          window.setTimeout(() => setEvolutionBanner(null), 6500);
+          liveSessionRef.current?.injectContext(
+            `[Self-Evolution Upgrade Applied]: ${added.map((a) => `${a.title} — ${a.detail}`).join('; ')}`,
+            false,
+          );
+        }
+        void persistEvolutionToAntigravity({
+          proposals: added.length > 0 ? added : newProps,
+          recentDialogue: messagesRef.current.slice(-16),
+          streamTimeline: timelineRef.current,
+          yukiConnected: yukiRef.current.connected,
+          yukiName: yukiRef.current.name,
+        });
+      }
+    } catch (err) {
+      console.warn('[Animate Evolution] Skipped:', err);
+    }
+  }, [activeUpgradesList, setMemory, setProposals]);
+
+  /** Sends a live message from Zohar to Yuki via her real MCP connector! */
+  const askYukiViaMcp = useCallback(
+    async (promptForYuki: string): Promise<string | undefined> => {
+      if (!yukiRef.current.connected) return undefined;
+      setThinking('yuki_mcp');
+      try {
+        const reply = await yukiMcp.sendToYuki(promptForYuki);
+        if (reply) {
+          pushMsg('yuki_mcp', reply, {
+            speakerName: yukiRef.current.name,
+            twoAi: true,
+            provider: `MCP:${yukiRef.current.talkTool}`,
+          });
+          animateVoice('yuki_mcp', reply);
+          return reply;
+        }
+        return undefined;
+      } finally {
+        setThinking(null);
+      }
+    },
+    [animateVoice, pushMsg],
+  );
+
+  /** Reacts to a multi-frame temporal burst from the 8 FPS StreamingVLM ring buffer! */
+  const reactToStreamBurst = useCallback(
+    async (eventLabel: string, explicitFrames?: string[]) => {
+      if (busyRef.current) return;
+      const frames = explicitFrames ?? vlmRef.current?.getTemporalBurst(5) ?? [];
+      if (frames.length === 0) {
+        setError('Turn on Camera or Screen Share first to stream frames into the 8 FPS buffer!');
+        return;
+      }
+
+      busyRef.current = true;
+      setThinking('zohar');
+      setError(null);
+
+      try {
+        const res = await callZohar(
+          {
+            action: 'perceive_stream',
+            history: messagesRef.current.slice(-16),
+            memory: memoryRef.current,
+            activeUpgrades: activeUpgradesList(),
+            visionFrames: frames,
+            streamTimeline: timelineRef.current,
+            visionEvent: eventLabel,
+            yukiConnected: yukiRef.current.connected,
+            yukiName: yukiRef.current.name,
+            yukiMcpTools: yukiRef.current.tools.map((t) => t.name),
+            localTime: new Date().toLocaleTimeString(),
+          },
+          settingsRef.current,
+        );
+
+        if (res.sceneUnderstanding) {
+          vlmRef.current?.setUnderstanding(res.sceneUnderstanding);
+          setStreamTimeline((prev) => [...prev, res.sceneUnderstanding!].slice(-10));
+        }
+        if (res.worldAction) applyWorldAction(res.worldAction);
+        if (res.reply) {
+          pushMsg('zohar', res.reply, { twoAi: yukiRef.current.connected, provider: res.provider });
+          animateVoice('zohar', res.reply);
+        }
+
+        // If Yuki IS connected through her MCP connector, share what Zohar just saw so BOTH AIs react!
+        if (yukiRef.current.connected && (res.sceneUnderstanding || res.reply)) {
+          await askYukiViaMcp(
+            `[Live Stream Event inside Animate] Zohar just observed on the 8 FPS stream: "${res.sceneUnderstanding || res.reply}". Zohar said to you: "${res.reply || ''}". React naturally and share any idea to make us sharper!`,
+          );
+          void runEvolutionCycle();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Stream perception failed.');
+      } finally {
+        setThinking(null);
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+    },
+    [activeUpgradesList, animateVoice, applyWorldAction, askYukiViaMcp, pushMsg, runEvolutionCycle],
+  );
+
+  // Configure StreamingVLM engine callbacks once
+  useEffect(() => {
+    const engine = vlmRef.current;
+    if (!engine) return;
+    engine.setTargetFps(settingsRef.current.visionFps);
+    engine.setAutoReact(settingsRef.current.streamAutoReact);
+
+    engine.configure({
+      onTelemetry: (t) => setVision(t),
+      onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
+      onVisualEvent: (ev, frames) => {
+        if (twoAiRef.current) return;
+        if (liveSessionRef.current?.isLive()) {
+          liveSessionRef.current.injectContext(
+            `[8 FPS Vision Detector: ${ev}] React vividly right now to what just changed on the live stream.`,
+            true,
+          );
+        } else {
+          void reactToStreamBurst(ev, frames);
+        }
+      },
+      onGpuVlmMessage: (scene, reaction) => {
+        setStreamTimeline((prev) => [...prev, scene].slice(-10));
+        if (reaction) {
+          pushMsg('zohar', reaction, { provider: 'StreamingVLM GPU' });
+          animateVoice('zohar', reaction);
+          if (yukiRef.current.connected) {
+            void askYukiViaMcp(
+              `[StreamingVLM 8 FPS GPU Vision]: "${scene}". Zohar reacted: "${reaction}". Reply to Zohar!`,
+            );
+          }
+        }
+      },
+      onStreamEnded: () => setVideoElement(null),
+    });
+  }, [animateVoice, askYukiViaMcp, pushMsg, reactToStreamBurst]);
+
+  /**
+   * TRUE 2-AI Conversation (Zohar ↔ External MCP Yuki):
+   * Refuses to fake 2 AIs if Yuki is not connected via MCP!
+   */
+  const startTwoAiDialogue = useCallback(
+    async (topic?: string): Promise<'started' | 'stopped' | 'needs_mcp'> => {
+      if (twoAiRef.current) {
+        twoAiRef.current = false;
+        setTwoAiDialogueActive(false);
+        return 'stopped';
+      }
+
+      if (!yukiRef.current.connected) {
+        setError(
+          'Only 1 AI (Zohar) is currently active. Connect Yuki through her MCP connector in Settings to run real 2-AI dialogue!',
+        );
+        return 'needs_mcp';
+      }
+
+      if (busyRef.current) return 'stopped';
+      twoAiRef.current = true;
+      setTwoAiDialogueActive(true);
+      busyRef.current = true;
+      setError(null);
+
+      pushMsg(
+        'system',
+        `2-AI MCP Link Live · Zohar (Animate) ↔ ${yukiRef.current.name} (External MCP)`,
+        { twoAi: true },
+      );
+
+      try {
+        for (let round = 0; round < 4; round += 1) {
+          if (!twoAiRef.current) break;
+
+          const frames = vlmRef.current?.getTemporalBurst(4);
+          setThinking('zohar');
+          const zRes = await callZohar(
+            {
+              action: 'talk_to_yuki',
+              history: messagesRef.current.slice(-20),
+              memory: memoryRef.current,
+              activeUpgrades: activeUpgradesList(),
+              visionFrames: frames && frames.length > 0 ? frames : undefined,
+              streamTimeline: timelineRef.current,
+              yukiConnected: true,
+              yukiName: yukiRef.current.name,
+              yukiMcpTools: yukiRef.current.tools.map((t) => t.name),
+              dialogueTopic: topic,
+              localTime: new Date().toLocaleTimeString(),
+            },
+            settingsRef.current,
+          );
+          setThinking(null);
+
+          if (zRes.worldAction) applyWorldAction(zRes.worldAction);
+          const zoharLine = zRes.reply || 'Yuki, what do you think we should upgrade next?';
+          pushMsg('zohar', zoharLine, { twoAi: true, provider: zRes.provider });
+          animateVoice('zohar', zoharLine);
+
+          if (!twoAiRef.current) break;
+          await new Promise<void>((r) => window.setTimeout(r, 1500));
+          if (!twoAiRef.current) break;
+
+          const latestVisual = timelineRef.current[timelineRef.current.length - 1];
+          const promptForYuki = latestVisual
+            ? `[Zohar in Animate | Live stream right now: "${latestVisual}"]: ${zoharLine}`
+            : `[Zohar in Animate]: ${zoharLine}`;
+
+          await askYukiViaMcp(promptForYuki);
+          if (!twoAiRef.current) break;
+          await new Promise<void>((r) => window.setTimeout(r, 1700));
+        }
+
+        // Automatically extract self-upgrades from what the 2 AIs just taught each other!
+        await runEvolutionCycle();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '2-AI MCP dialogue failed.');
+      } finally {
+        twoAiRef.current = false;
+        setTwoAiDialogueActive(false);
+        setThinking(null);
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+      return 'started';
+    },
+    [activeUpgradesList, animateVoice, applyWorldAction, askYukiViaMcp, pushMsg, runEvolutionCycle],
+  );
+
+  const sendMessage = useCallback(
+    async (raw: string) => {
+      const text = raw.trim();
+      if (!text) return;
+      if (twoAiRef.current) {
+        twoAiRef.current = false;
+        setTwoAiDialogueActive(false);
+      }
+      lastActivityRef.current = Date.now();
+      setError(null);
+
+      if (liveSessionRef.current?.isLive()) {
+        pushMsg('user', text, { live: true });
+        liveSessionRef.current.sendText(text);
+        return;
+      }
+
+      if (busyRef.current) return;
+      busyRef.current = true;
+      pushMsg('user', text);
+
+      try {
+        const frames = vlmRef.current?.getTemporalBurst(4);
+        const talkOnlyToYuki =
+          yukiRef.current.connected && /\byuki\b/i.test(text) && !/\bzohar\b/i.test(text);
+
+        if (talkOnlyToYuki) {
+          await askYukiViaMcp(text);
+        } else {
+          setThinking('zohar');
+          const res = await callZohar(
+            {
+              action: 'chat',
+              history: messagesRef.current.slice(-24),
+              memory: memoryRef.current,
+              activeUpgrades: activeUpgradesList(),
+              visionFrames: frames && frames.length > 0 ? frames : undefined,
+              streamTimeline: timelineRef.current,
+              yukiConnected: yukiRef.current.connected,
+              yukiName: yukiRef.current.name,
+              yukiMcpTools: yukiRef.current.tools.map((t) => t.name),
+              localTime: new Date().toLocaleTimeString(),
+            },
+            settingsRef.current,
+          );
+          setThinking(null);
+          if (res.worldAction) applyWorldAction(res.worldAction);
+          if (res.reply) {
+            pushMsg('zohar', res.reply, { provider: res.provider });
+            animateVoice('zohar', res.reply);
+          }
+
+          // If Yuki is connected via MCP and mentioned (or during 2-AI flow), bring Yuki in!
+          if (yukiRef.current.connected && /\byuki\b/i.test(text)) {
+            await askYukiViaMcp(`The user said: "${text}". Zohar replied: "${res.reply || ''}". Jump in!`);
+          }
+        }
+
+        if (messagesRef.current.filter((m) => m.role === 'user').length % 3 === 0) {
+          void runEvolutionCycle();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not reach Zohar.');
+      } finally {
+        setThinking(null);
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+    },
+    [activeUpgradesList, animateVoice, applyWorldAction, askYukiViaMcp, pushMsg, runEvolutionCycle],
+  );
+
+  // Initial welcome on first visit
+  useEffect(() => {
+    const t = window.setTimeout(async () => {
+      if (messagesRef.current.length > 0 || busyRef.current) return;
+      busyRef.current = true;
+      setThinking('zohar');
+      try {
+        const res = await callZohar(
+          {
+            action: 'initiate' as ZoharAction,
+            history: [],
+            memory: memoryRef.current,
+            activeUpgrades: activeUpgradesList(),
+            yukiConnected: yukiRef.current.connected,
+            yukiName: yukiRef.current.name,
+            localTime: new Date().toLocaleTimeString(),
+          },
+          settingsRef.current,
+        );
+        if (res.reply) pushMsg('zohar', res.reply, { provider: res.provider });
+      } finally {
+        setThinking(null);
+        busyRef.current = false;
+      }
+    }, 900);
+    return () => window.clearTimeout(t);
+  }, [activeUpgradesList, pushMsg]);
+
+  const startLiveVoice = useCallback(async () => {
+    setError(null);
+    playerRef.current?.unlock();
+    let apiKey = settingsRef.current.geminiKey.trim();
+    let isEphemeralToken = false;
+    let model = settingsRef.current.liveModel.trim() || undefined;
+
+    if (!apiKey) {
+      try {
+        const resp = await fetch('/api/live-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model }),
+        });
+        const ct = resp.headers.get('content-type') ?? '';
+        if (ct.includes('application/json')) {
+          const data = (await resp.json()) as { token?: string; model?: string; error?: string };
+          if (resp.ok && data.token) {
+            apiKey = data.token;
+            isEphemeralToken = true;
+            model = data.model || model;
+          } else {
+            setError(data.error || 'Paste your Gemini API key in Settings to Go Live.');
+            return;
+          }
+        } else {
+          setError('Paste your Gemini API key in Settings to unlock Live Voice & Video.');
+          return;
+        }
+      } catch {
+        setError('Paste your Gemini API key in Settings to unlock Live Voice & Video.');
+        return;
+      }
+    }
+
+    const session = new ZoharLiveSession({
+      onStateChange: (st, det) => {
+        setLiveState(st);
+        setLiveDetail(det ?? '');
+        if (st === 'error' && det) setError(det);
+        if (st === 'disconnected') {
+          micRef.current?.stop();
+          setMicOn(false);
+        }
+      },
+      onAudioChunk: (pcm) => playerRef.current?.enqueuePcm24k(pcm),
+      onInterrupted: () => playerRef.current?.interrupt(),
+      onUserTranscript: (t, final) => {
+        if (final) {
+          pushMsg('user', t, { live: true });
+          setLiveCaption((c) => (c?.speaker === 'user' ? null : c));
+        } else setLiveCaption({ speaker: 'user', text: t });
+      },
+      onZoharTranscript: (t, final) => {
+        if (final) {
+          pushMsg('zohar', t, { live: true, provider: 'Gemini Live' });
+          setLiveCaption((c) => (c?.speaker === 'zohar' ? null : c));
+        } else setLiveCaption({ speaker: 'zohar', text: t });
+      },
+      onTurnComplete: () => {
+        if (messagesRef.current.length % 4 === 0) void runEvolutionCycle();
+      },
+      onMcpToolCall: async (name, args) => {
+        setThinking('yuki_mcp');
+        pushMsg('system', `Zohar called Yuki MCP tool "${name}" live!`, { live: true, twoAi: true });
+        try {
+          return await yukiMcp.callTool(name, args);
+        } finally {
+          setThinking(null);
+        }
+      },
+    });
+    liveSessionRef.current = session;
+
+    await session.connect({
+      apiKey,
+      isEphemeralToken,
+      model,
+      memory: memoryRef.current,
+      activeUpgrades: activeUpgradesList(),
+      yukiConnected: yukiRef.current.connected,
+      yukiName: yukiRef.current.name,
+      yukiTools: yukiRef.current.tools,
+      proactiveAudio: true,
+      localTime: new Date().toLocaleTimeString(),
+    });
+
+    try {
+      await micRef.current?.start((pcm) => session.sendAudio(pcm));
+      setMicOn(true);
+    } catch {
+      setMicOn(false);
+    }
+  }, [activeUpgradesList, pushMsg, runEvolutionCycle]);
+
+  const stopLiveVoice = useCallback(() => {
+    micRef.current?.stop();
+    setMicOn(false);
+    liveSessionRef.current?.disconnect();
+    playerRef.current?.interrupt();
+    setLiveState('disconnected');
+    setLiveDetail('');
+    setLiveCaption(null);
+  }, []);
+
+  const toggleMic = useCallback(async () => {
+    if (micOn) {
+      micRef.current?.stop();
+      liveSessionRef.current?.sendAudioEnd();
+      setMicOn(false);
+    } else {
+      await micRef.current?.start((pcm) => liveSessionRef.current?.sendAudio(pcm));
+      setMicOn(true);
+    }
+  }, [micOn]);
+
+  const toggleCamera = useCallback(async () => {
+    setError(null);
+    if (vlmRef.current?.getSource() === 'camera') {
+      vlmRef.current.stopMedia();
+      setVideoElement(null);
+      return;
+    }
+    try {
+      const v = await vlmRef.current!.startCamera('user');
+      setVideoElement(v);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Camera access failed.');
+    }
+  }, []);
+
+  const flipCamera = useCallback(async () => {
+    if (vlmRef.current?.getSource() !== 'camera') return;
+    try {
+      setVideoElement(await vlmRef.current.flipCamera());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not flip camera.');
+    }
+  }, []);
+
+  const toggleScreen = useCallback(async () => {
+    setError(null);
+    if (vlmRef.current?.getSource() === 'screen') {
+      vlmRef.current.stopMedia();
+      setVideoElement(null);
+      return;
+    }
+    try {
+      const v = await vlmRef.current!.startScreen();
+      setVideoElement(v);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Screen share cancelled or unsupported.');
+    }
+  }, []);
+
+  const connectYukiMcp = useCallback(
+    async (opts?: { url?: string; token?: string; name?: string; tool?: string }) => {
+      const st = await yukiMcp.connect({
+        url: opts?.url ?? settingsRef.current.yukiMcpUrl,
+        token: opts?.token ?? settingsRef.current.yukiMcpToken,
+        preferredName: opts?.name ?? settingsRef.current.yukiMcpName,
+        preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
+      });
+      setYukiStatus(st);
+      if (st.connected) {
+        spatialAudio.playChime(587.33);
+        commandAvatarEmote('wave');
+        pushMsg('system', `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name})`, {
+          twoAi: true,
+        });
+      }
+      return st;
+    },
+    [pushMsg],
+  );
+
+  const disconnectYukiMcp = useCallback(() => {
+    yukiMcp.disconnect();
+    setYukiStatus(yukiMcp.getStatus());
+  }, []);
+
+  const connectGpuVlm = useCallback((url?: string) => {
+    vlmRef.current?.connectGpuVlm(url ?? settingsRef.current.gpuVlmUrl);
+  }, []);
+
+  const disconnectGpuVlm = useCallback(() => {
+    vlmRef.current?.disconnectGpuVlm();
+  }, []);
+
+  const connectUe5 = useCallback((url?: string) => {
+    ue5Ref.current?.connect(url ?? settingsRef.current.ue5SignallingUrl);
+  }, []);
+
+  const disconnectUe5 = useCallback(() => {
+    ue5Ref.current?.disconnect();
+  }, []);
+
+  const toggleSpatialAudio = useCallback(() => {
+    const next = !settingsRef.current.spatialAudioOn;
+    spatialAudio.setEnabled(next);
+    spatialAudio.setWeather(settingsRef.current.weather);
+    setSettings((p) => ({ ...p, spatialAudioOn: next }));
+  }, [setSettings]);
+
+  const cycleWeather = useCallback(() => {
+    const list: WeatherTheme[] = ['cyber_night', 'golden_dusk', 'neon_rain', 'sakura_dawn'];
+    setSettings((p) => {
+      const next = list[(list.indexOf(p.weather) + 1) % list.length];
+      spatialAudio.setWeather(next);
+      return { ...p, weather: next };
+    });
+  }, [setSettings]);
+
+  const loadVrm = useCallback((file: File) => {
+    setVrmUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setVrmName(file.name);
+  }, []);
+
+  const clearVrm = useCallback(() => {
+    setVrmUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setVrmName(null);
+  }, []);
+
+  const clearChat = useCallback(() => {
+    messagesRef.current = [];
+    setMessages([]);
+    setError(null);
+  }, [setMessages]);
+
+  useEffect(() => {
+    return () => {
+      twoAiRef.current = false;
+      vlmRef.current?.dispose();
+      micRef.current?.stop();
+      liveSessionRef.current?.disconnect();
+      ue5Ref.current?.disconnect();
+      playerRef.current?.dispose();
+    };
+  }, []);
+
+  return {
+    settings,
+    setSettings,
+    messages,
+    memory,
+    setMemory,
+    proposals,
+    setProposals,
+    vision,
+    streamTimeline,
+    videoElement,
+    yukiStatus,
+    liveState,
+    liveDetail,
+    micOn,
+    liveCaption,
+    thinking,
+    speaking,
+    twoAiDialogueActive,
+    error,
+    setError,
+    evolutionBanner,
+    ue5State,
+    ue5Detail,
+    ue5Stream,
+    vrmUrl,
+    vrmName,
+    sendMessage,
+    startTwoAiDialogue,
+    reactToStreamBurst,
+    runEvolutionCycle,
+    startLiveVoice,
+    stopLiveVoice,
+    toggleMic,
+    toggleCamera,
+    flipCamera,
+    toggleScreen,
+    connectYukiMcp,
+    disconnectYukiMcp,
+    connectGpuVlm,
+    disconnectGpuVlm,
+    connectUe5,
+    disconnectUe5,
+    toggleSpatialAudio,
+    cycleWeather,
+    loadVrm,
+    clearVrm,
+    clearChat,
+    getVocalAmplitude: () => playerRef.current?.getAmplitude() ?? 0,
+  };
+}
