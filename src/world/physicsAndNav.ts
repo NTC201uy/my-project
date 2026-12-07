@@ -4,8 +4,19 @@ import { spatialAudio } from '../vision/audioPipeline';
 export type InteractionMode = 'play' | 'move' | 'orbit';
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 export type PlayableActor = 'zohar' | 'yuki';
-export type AvatarEmote = 'idle' | 'wave' | 'sit' | 'work' | 'excited';
-export type WaypointId = 'studio' | 'computer' | 'terrace' | 'portal' | 'center' | 'orb';
+export type AvatarEmote = 'idle' | 'wave' | 'sit' | 'work' | 'excited' | 'look_around';
+export type WaypointId =
+  | 'studio'
+  | 'computer'
+  | 'terrace'
+  | 'portal'
+  | 'center'
+  | 'orb'
+  | 'cube'
+  | 'prism'
+  | 'zohar'
+  | 'wander';
+export type LookTarget = 'auto' | 'screen' | 'zohar' | 'user' | 'sky' | 'orb' | 'cube' | 'prism';
 
 export const gameInput = {
   x: 0,
@@ -18,27 +29,38 @@ export const liveCoords = {
   zoharPos: new THREE.Vector3(-1.35, 1.55, 0.75),
   yukiPos: new THREE.Vector3(1.65, 0, 0.85),
   yukiYaw: -0.45,
+  yukiHeadYaw: 0,
+  yukiHeadPitch: 0,
 };
 
 export const WAYPOINTS: Record<
-  WaypointId,
-  { pos: [number, number, number]; faceYaw?: number; arriveEmote?: AvatarEmote }
+  Exclude<WaypointId, 'zohar' | 'wander'>,
+  { pos: [number, number, number]; faceYaw?: number; arriveEmote?: AvatarEmote; label: string }
 > = {
-  studio: { pos: [1.65, 0, 0.85], faceYaw: -0.45, arriveEmote: 'idle' },
-  computer: { pos: [0, 0, -1.15], faceYaw: Math.PI, arriveEmote: 'sit' },
-  terrace: { pos: [-6.9, 2.2, -3.4], faceYaw: 0.9, arriveEmote: 'wave' },
-  portal: { pos: [1.65, 0, 0.85], faceYaw: -0.4, arriveEmote: 'wave' },
-  center: { pos: [0, 0, 2.0], faceYaw: 0, arriveEmote: 'wave' },
-  orb: { pos: [-2.4, 0, 2.1], arriveEmote: 'excited' },
+  studio: { pos: [1.65, 0, 0.85], faceYaw: -0.45, arriveEmote: 'idle', label: 'observatory deck' },
+  computer: { pos: [0, 0, -1.15], faceYaw: Math.PI, arriveEmote: 'sit', label: 'command workstation' },
+  terrace: { pos: [-6.9, 2.2, -3.4], faceYaw: 0.9, arriveEmote: 'look_around', label: 'sky terrace' },
+  portal: { pos: [1.65, 0, 0.85], faceYaw: -0.4, arriveEmote: 'wave', label: 'MCP portal' },
+  center: { pos: [0, 0, 2.0], faceYaw: 0, arriveEmote: 'look_around', label: 'center deck' },
+  orb: { pos: [-2.4, 0, 2.1], arriveEmote: 'excited', label: 'Quantum Orb' },
+  cube: { pos: [2.4, 0, 2.0], arriveEmote: 'excited', label: 'Holo Cube' },
+  prism: { pos: [0.1, 0, 3.1], arriveEmote: 'excited', label: 'Solar Prism' },
 };
 
 export const avatarAutonomy = {
+  freeWill: true,
+  currentIntent: 'exploring',
   route: [] as THREE.Vector3[],
   finalYaw: null as number | null,
   arriveEmote: 'idle' as AvatarEmote,
   activeEmote: 'idle' as AvatarEmote,
   emoteUntil: 0,
   grabOnArrive: false,
+  targetArtifactId: null as string | null,
+  lookTarget: 'auto' as LookTarget,
+  lookUntil: 0,
+  lastHumanControlAt: 0,
+  nextWanderAt: 0,
 };
 
 export interface PhysicsArtifact {
@@ -126,36 +148,127 @@ export function resolveCollisions(x: number, z: number, y: number, radius = 0.38
   return { x: outX, z: outZ };
 }
 
-export function commandAvatarGoTo(target: WaypointId): void {
-  const wp = WAYPOINTS[target];
-  avatarAutonomy.activeEmote = 'idle';
-  avatarAutonomy.grabOnArrive = target === 'orb';
-  avatarAutonomy.arriveEmote = wp.arriveEmote ?? 'idle';
-  avatarAutonomy.finalYaw = wp.faceYaw ?? null;
-
+function buildRouteToPoint(dest: THREE.Vector3, isTerraceDest: boolean): THREE.Vector3[] {
   const onTerrace = liveCoords.yukiPos.y > 1.2;
-  const toTerrace = target === 'terrace';
   const stairBot = new THREE.Vector3(-6.9, 0, 2.8);
   const stairTop = new THREE.Vector3(-6.9, 2.2, -2.0);
-  if (toTerrace && !onTerrace) {
-    avatarAutonomy.route = [stairBot, stairTop, new THREE.Vector3(...wp.pos)];
-  } else if (!toTerrace && onTerrace) {
-    avatarAutonomy.route = [stairTop, stairBot, new THREE.Vector3(...wp.pos)];
-  } else {
-    avatarAutonomy.route = [new THREE.Vector3(...wp.pos)];
+  if (isTerraceDest && !onTerrace) {
+    return [stairBot, stairTop, dest];
   }
+  if (!isTerraceDest && onTerrace) {
+    return [stairTop, stairBot, dest];
+  }
+  // If walking across the desk zone from behind or side, detour cleanly in front of the desk
+  if (liveCoords.yukiPos.z < -1.5 && dest.z > 0.5 && Math.abs(liveCoords.yukiPos.x) < 2.5) {
+    return [new THREE.Vector3(dest.x > 0 ? 3.2 : -3.2, 0, -0.5), dest];
+  }
+  return [dest];
+}
+
+export function commandAvatarLookAt(target: LookTarget, durationSec = 9): void {
+  avatarAutonomy.lookTarget = target;
+  avatarAutonomy.lookUntil = target === 'auto' ? 0 : performance.now() + durationSec * 1000;
+}
+
+export function commandAvatarWander(): void {
+  // Pick a safe scenic point around the obsidian deck or terrace
+  const spots: Array<{ pos: [number, number, number]; intent: string; emote: AvatarEmote; look: LookTarget; terrace?: boolean }> = [
+    { pos: [3.6, 0, 2.8], intent: 'exploring east deck', emote: 'look_around', look: 'auto' },
+    { pos: [-3.5, 0, 3.2], intent: 'strolling near orbs', emote: 'look_around', look: 'orb' },
+    { pos: [0.4, 0, 4.6], intent: 'admiring the horizon', emote: 'look_around', look: 'sky' },
+    { pos: [-4.6, 0, -0.4], intent: 'wandering by stairs', emote: 'look_around', look: 'zohar' },
+    { pos: [4.8, 0, -1.2], intent: 'checking out the skyline', emote: 'look_around', look: 'sky' },
+    { pos: [0, 0, -1.15], intent: 'watching the workstation', emote: 'sit', look: 'screen' },
+    { pos: [-6.9, 2.2, -3.4], intent: 'climbing to sky terrace', emote: 'look_around', look: 'sky', terrace: true },
+  ];
+  // Avoid picking a spot right next to Yuki's current position
+  const candidates = spots.filter(
+    (s) => Math.hypot(s.pos[0] - liveCoords.yukiPos.x, s.pos[2] - liveCoords.yukiPos.z) > 2.2,
+  );
+  const pick = (candidates.length > 0 ? candidates : spots)[Math.floor(Math.random() * (candidates.length || spots.length))];
+
+  avatarAutonomy.activeEmote = 'idle';
+  avatarAutonomy.grabOnArrive = false;
+  avatarAutonomy.targetArtifactId = null;
+  avatarAutonomy.arriveEmote = pick.emote;
+  avatarAutonomy.finalYaw = null;
+  avatarAutonomy.currentIntent = pick.intent;
+  commandAvatarLookAt(pick.look, 10);
+  avatarAutonomy.route = buildRouteToPoint(new THREE.Vector3(...pick.pos), Boolean(pick.terrace));
+}
+
+export function commandAvatarGoTo(target: WaypointId, opts?: { grab?: boolean; intent?: string }): void {
+  if (target === 'wander') {
+    commandAvatarWander();
+    return;
+  }
+
+  avatarAutonomy.activeEmote = 'idle';
+  avatarAutonomy.targetArtifactId = null;
+
+  if (target === 'zohar') {
+    const angle = Math.atan2(
+      liveCoords.yukiPos.z - liveCoords.zoharPos.z,
+      liveCoords.yukiPos.x - liveCoords.zoharPos.x,
+    );
+    const destX = THREE.MathUtils.clamp(liveCoords.zoharPos.x + Math.cos(angle) * 1.45, -7.8, 7.8);
+    const destZ = THREE.MathUtils.clamp(liveCoords.zoharPos.z + Math.sin(angle) * 1.45, -7.8, 7.8);
+    const dest = new THREE.Vector3(destX, 0, destZ);
+    avatarAutonomy.grabOnArrive = false;
+    avatarAutonomy.arriveEmote = 'wave';
+    avatarAutonomy.finalYaw = Math.atan2(liveCoords.zoharPos.x - destX, liveCoords.zoharPos.z - destZ);
+    avatarAutonomy.currentIntent = opts?.intent || 'walking to Zohar';
+    commandAvatarLookAt('zohar', 12);
+    avatarAutonomy.route = buildRouteToPoint(dest, false);
+    return;
+  }
+
+  // Dynamic position tracking for the 3 grabbable physics artifacts
+  const artifactMap: Partial<Record<WaypointId, string>> = {
+    orb: 'quantum-orb',
+    cube: 'holo-cube',
+    prism: 'solar-prism',
+  };
+  const artId = artifactMap[target];
+  if (artId) {
+    const art = physicsArtifacts.find((a) => a.id === artId);
+    if (art) {
+      const dest = new THREE.Vector3(art.pos.x, 0, art.pos.z);
+      avatarAutonomy.grabOnArrive = opts?.grab ?? true;
+      avatarAutonomy.targetArtifactId = art.id;
+      avatarAutonomy.arriveEmote = 'excited';
+      avatarAutonomy.finalYaw = null;
+      avatarAutonomy.currentIntent = opts?.intent || `inspecting ${art.label}`;
+      commandAvatarLookAt(target as LookTarget, 10);
+      avatarAutonomy.route = buildRouteToPoint(dest, art.pos.y > 1.2);
+      return;
+    }
+  }
+
+  const wp = WAYPOINTS[target];
+  avatarAutonomy.grabOnArrive = opts?.grab ?? false;
+  avatarAutonomy.arriveEmote = wp.arriveEmote ?? 'idle';
+  avatarAutonomy.finalYaw = wp.faceYaw ?? null;
+  avatarAutonomy.currentIntent = opts?.intent || `heading to ${wp.label}`;
+  if (target === 'computer') commandAvatarLookAt('screen', 15);
+  else if (target === 'terrace') commandAvatarLookAt('sky', 12);
+  avatarAutonomy.route = buildRouteToPoint(new THREE.Vector3(...wp.pos), target === 'terrace');
 }
 
 export function commandAvatarEmote(emote: AvatarEmote, durationSec = 4.5): void {
   avatarAutonomy.activeEmote = emote;
   avatarAutonomy.emoteUntil =
     emote === 'sit' || emote === 'work' ? Infinity : performance.now() + durationSec * 1000;
+  if (emote === 'look_around') avatarAutonomy.currentIntent = 'looking around';
+  else if (emote === 'wave') avatarAutonomy.currentIntent = 'waving';
+  else if (emote === 'excited') avatarAutonomy.currentIntent = 'celebrating';
+  else if (emote === 'sit' || emote === 'work') avatarAutonomy.currentIntent = 'watching screen';
   if (emote === 'wave' || emote === 'excited') spatialAudio.playChime(660);
 }
 
-export function commandToggleGrab(holder: 'yuki' | 'zohar'): void {
+export function commandToggleGrab(holder: 'yuki' | 'zohar', preferredId?: string | null): void {
   const held = physicsArtifacts.find((p) => p.heldBy === holder);
-  if (held) {
+  if (held && (!preferredId || held.id === preferredId)) {
     held.heldBy = null;
     const yaw = holder === 'yuki' ? liveCoords.yukiYaw : 0;
     held.vel.set(Math.sin(yaw) * 3.6, 3.0, Math.cos(yaw) * 3.6);
@@ -164,15 +277,24 @@ export function commandToggleGrab(holder: 'yuki' | 'zohar'): void {
   }
   const refPos = holder === 'yuki' ? liveCoords.yukiPos : liveCoords.zoharPos;
   let best: PhysicsArtifact | null = null;
-  let bestDist = 2.8;
-  for (const p of physicsArtifacts) {
-    const d = Math.hypot(p.pos.x - refPos.x, p.pos.z - refPos.z);
-    if (d < bestDist) {
-      bestDist = d;
-      best = p;
+  if (preferredId) {
+    const exact = physicsArtifacts.find((p) => p.id === preferredId);
+    if (exact && Math.hypot(exact.pos.x - refPos.x, exact.pos.z - refPos.z) < 3.4) {
+      best = exact;
+    }
+  }
+  if (!best) {
+    let bestDist = 3.0;
+    for (const p of physicsArtifacts) {
+      const d = Math.hypot(p.pos.x - refPos.x, p.pos.z - refPos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
     }
   }
   if (best) {
+    if (held) held.heldBy = null;
     best.heldBy = holder;
     spatialAudio.playChime(740);
   }
@@ -226,6 +348,10 @@ export function resetWorldCoords(): void {
   liveCoords.zoharPos.set(-1.35, 1.55, 0.75);
   liveCoords.yukiPos.set(1.65, 0, 0.85);
   liveCoords.yukiYaw = -0.45;
+  liveCoords.yukiHeadYaw = 0;
+  liveCoords.yukiHeadPitch = 0;
   avatarAutonomy.route = [];
   avatarAutonomy.activeEmote = 'idle';
+  avatarAutonomy.currentIntent = 'ready';
+  avatarAutonomy.lookTarget = 'auto';
 }
