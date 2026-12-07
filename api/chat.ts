@@ -16,8 +16,11 @@ interface ApiResponse extends ServerResponse {
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   const send = (statusCode: number, data: unknown) => {
     if (res.status && res.json) {
-      res.status(statusCode).json(data);
-      return;
+      const responseWithStatus = res.status(statusCode);
+      if (responseWithStatus.json) {
+        responseWithStatus.json(data);
+        return;
+      }
     }
     res.statusCode = statusCode;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
