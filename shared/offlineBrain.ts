@@ -93,7 +93,7 @@ function initiateOffline(req: BrainRequest): string {
 function extractOfflineMemory(history: ChatTurn[], current: string[]): string[] {
   const notes = [...current];
   const rules: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
-    [/\bmy name is ([a-z][a-z' -]{1,28})/i, (m) => `User's name is ${m[1].trim()}`],
+    [/\bmy name is ([a-z][a-z'-]{1,20}(?:\s+(?!and\b|i\b|im\b)[a-z][a-z'-]{1,20})?)/i, (m) => `User's name is ${m[1].trim()}`],
     [/\bi(?:'m| am) building ([^.!?]{3,75})/i, (m) => `Building ${m[1].trim()}`],
     [/\bi(?:'m| am) working on ([^.!?]{3,75})/i, (m) => `Working on ${m[1].trim()}`],
     [/\bi want (?:to )?([^.!?]{3,75})/i, (m) => `Goal: ${m[1].trim()}`],
