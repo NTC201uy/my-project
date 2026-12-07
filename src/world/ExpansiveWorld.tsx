@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { MeshReflectorMaterial } from '@react-three/drei';
 import * as THREE from 'three';
+import { createHexDeckTextures } from './pbrTextures';
 
 interface ExpansiveWorldProps {
   pillarCount: number;
@@ -25,6 +26,15 @@ export default function ExpansiveWorld({
   const skylineRef = useRef<THREE.InstancedMesh>(null);
   const haloRef = useRef<THREE.Mesh>(null);
   const outerRingRef = useRef<THREE.Mesh>(null);
+  const pbr = useMemo(() => createHexDeckTextures(), []);
+
+  useEffect(() => {
+    return () => {
+      pbr.albedo.dispose();
+      pbr.roughness.dispose();
+      pbr.bump.dispose();
+    };
+  }, [pbr]);
 
   useEffect(() => {
     const dummy = new THREE.Object3D();
@@ -99,7 +109,7 @@ export default function ExpansiveWorld({
 
   return (
     <group>
-      {/* Reflective Mirror-Obsidian Command Deck Surface */}
+      {/* Reflective PBR Mirror-Obsidian Command Deck Surface */}
       <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <circleGeometry args={[9.6, 72]} />
         {reflectorRes > 0 ? (
@@ -108,18 +118,73 @@ export default function ExpansiveWorld({
             blur={[260, 90]}
             mixBlur={0.75}
             mixStrength={1.65}
-            roughness={0.32}
+            roughness={0.34}
+            roughnessMap={pbr.roughness}
+            map={pbr.albedo}
             depthScale={0.45}
             minDepthThreshold={0.4}
             maxDepthThreshold={1.4}
-            color="#070a18"
-            metalness={0.78}
+            color="#c7d2fe"
+            metalness={0.76}
             mirror={0.62}
           />
         ) : (
-          <meshStandardMaterial color="#080b1a" roughness={0.22} metalness={0.85} />
+          <meshStandardMaterial
+            map={pbr.albedo}
+            roughnessMap={pbr.roughness}
+            bumpMap={pbr.bump}
+            bumpScale={0.02}
+            roughness={0.28}
+            metalness={0.82}
+          />
         )}
       </mesh>
+
+      {/* Walkable Grand Illuminated Staircase rising to the Elevated Sky Terrace (y = 2.2m) */}
+      <group>
+        {Array.from({ length: 11 }, (_, step) => {
+          const t = (step + 1) / 11;
+          const y = t * 2.2;
+          const z = 2.6 - t * 4.4;
+          return (
+            <group key={step} position={[-6.9, y - 0.08, z]}>
+              <mesh receiveShadow castShadow>
+                <boxGeometry args={[2.2, 0.14, 0.44]} />
+                <meshStandardMaterial color="#101630" metalness={0.82} roughness={0.28} />
+              </mesh>
+              <mesh position={[0, 0.075, 0.21]}>
+                <boxGeometry args={[2.16, 0.018, 0.02]} />
+                <meshBasicMaterial color={[0.55, 2.0, 3.1]} toneMapped={false} />
+              </mesh>
+            </group>
+          );
+        })}
+
+        {/* Elevated Sky Terrace Balcony Platform (y = 2.2m) */}
+        <mesh position={[-7.1, 2.1, -4.1]} receiveShadow castShadow>
+          <boxGeometry args={[3.9, 0.2, 4.7]} />
+          <meshStandardMaterial
+            map={pbr.albedo}
+            roughnessMap={pbr.roughness}
+            metalness={0.8}
+            roughness={0.28}
+          />
+        </mesh>
+        {/* Terrace Glowing Glass Edge Trim */}
+        <mesh position={[-5.15, 2.22, -4.1]}>
+          <boxGeometry args={[0.04, 0.04, 4.7]} />
+          <meshBasicMaterial color={[2.6, 0.9, 2.9]} toneMapped={false} />
+        </mesh>
+        {/* Terrace Support Columns */}
+        <mesh position={[-5.4, 1.05, -2.1]}>
+          <cylinderGeometry args={[0.14, 0.18, 2.1, 16]} />
+          <meshStandardMaterial color="#131938" metalness={0.85} roughness={0.25} />
+        </mesh>
+        <mesh position={[-5.4, 1.05, -6.0]}>
+          <cylinderGeometry args={[0.14, 0.18, 2.1, 16]} />
+          <meshStandardMaterial color="#131938" metalness={0.85} roughness={0.25} />
+        </mesh>
+      </group>
 
       {/* Deck Structural Rim */}
       <mesh position={[0, -0.18, 0]}>
