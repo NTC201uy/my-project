@@ -328,6 +328,18 @@
       "created_at": "2026-12-07T07:38:55.232Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "05d56ac3-10f5-40fb-903e-c5108559c50e",
+      "role": "agent",
+      "content": "Awesome — now that it's on Vercel, your live OAuth 2.1 + MCP backend (`/api/health`, `/api/mcp-oauth`, `/api/mcp-proxy`) is ready to handle Yuki's sign-in.\n\n### Connect Yuki right now (3 steps)\n1. **Open your Vercel URL directly in Safari or Chrome** (a normal browser tab, not inside an embedded preview frame — `mcp.animates.ai/login` blocks iframes).\n2. Tap **Settings (gear icon) → Yuki MCP** and check that the status banner turns green:\n   **`● Backend Bridge Online — OAuth 2.1 Ready`**\n3. Tap **Sign in with Animates.ai (OAuth 2.1 + PKCE)**, finish the Animates.ai login, and you'll be redirected right back with Yuki (`https://mcp.animates.ai/mcp/yuki`) summoned into Zohar's world as **AI #2**.\n\n*(Optional)* If you also want Zohar's chat & Live Voice to run server-side without pasting a key in the browser, add `GEMINI_API_KEY` in **Vercel → Project Settings → Environment Variables** and redeploy.\n\n---\n\n**Paste your Vercel URL here** (e.g. `https://my-project-xxx.vercel.app`) — I'll live-test `/api/health`, `/api/mcp-oauth`, `/api/mcp-proxy`, and `/api/chat` against your exact deployment right away and fix anything if Yuki still hits an error!",
+      "status": "completed",
+      "model": "gemini-4-neon-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "b2854dc3-c25c-4d61-88fa-d880f6713d9f",
+      "created_at": "2026-12-07T07:40:30.416Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
