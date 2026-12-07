@@ -1,14 +1,27 @@
 import { runBrain } from '../../shared/brain';
-import type { BrainRequest, BrainResult, LiveTokenResponse } from '../../shared/types';
+import type { BrainRequest, BrainResult, ExternalAiConfig, LiveTokenResponse } from '../../shared/types';
 
 let serverChatAvailable = true;
 
 export async function askBrain(
   request: BrainRequest,
-  options: { geminiKey?: string; model?: string },
+  options: {
+    geminiKey?: string;
+    model?: string;
+    zoharModel?: string;
+    externalZohar?: ExternalAiConfig;
+  },
 ): Promise<BrainResult> {
-  if (options.geminiKey?.trim()) {
-    return runBrain(request, { apiKey: options.geminiKey, model: options.model });
+  const hasExternalForZohar =
+    request.entity === 'zohar' && Boolean(options.externalZohar?.endpointUrl?.trim());
+
+  if (options.geminiKey?.trim() || hasExternalForZohar) {
+    return runBrain(request, {
+      apiKey: options.geminiKey,
+      model: options.model,
+      zoharModel: options.zoharModel,
+      externalZohar: options.externalZohar,
+    });
   }
 
   if (serverChatAvailable) {

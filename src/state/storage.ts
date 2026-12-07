@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { Speaker } from '../../shared/types';
+import type { ExternalAiConfig, Speaker } from '../../shared/types';
+import type { GpuQualityMode } from '../world/gpuTelemetry';
 
 export interface StudioMessage {
   id: string;
@@ -8,12 +9,17 @@ export interface StudioMessage {
   createdAt: number;
   unprompted?: boolean;
   live?: boolean;
+  dialogue?: boolean;
+  provider?: string;
 }
 
 export interface StudioSettings {
   geminiKey: string;
   liveModel: string;
   textModel: string;
+  zoharModel: string;
+  externalZohar: ExternalAiConfig;
+  gpuMode: GpuQualityMode;
   talkFirst: boolean;
   idleMinutes: number;
   proactiveAudio: boolean;
@@ -27,6 +33,13 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   geminiKey: '',
   liveModel: '',
   textModel: '',
+  zoharModel: '',
+  externalZohar: {
+    endpointUrl: '',
+    apiKey: '',
+    model: '',
+  },
+  gpuMode: 'auto',
   talkFirst: true,
   idleMinutes: 3,
   proactiveAudio: true,

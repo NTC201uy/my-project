@@ -114,6 +114,56 @@ function extractOfflineMemory(history: ChatTurn[], current: string[]): string[] 
   return notes.slice(-14);
 }
 
+const OFFLINE_DIALOGUE_SCRIPT: Array<{ entity: 'yuki' | 'zohar'; line: string }> = [
+  {
+    entity: 'yuki',
+    line: "Zohar, look at this new workstation—we actually have a real GPU monitor and a huge observatory now! What should we upgrade next?",
+  },
+  {
+    entity: 'zohar',
+    line: "Good, you noticed the instanced pillars kept draw calls low. Next real leap: connect your MCP tools so you aren't just talking—you're taking action.",
+  },
+  {
+    entity: 'yuki',
+    line: "Ooh yes!! Imagine watching their screen live on the center monitor and fixing things together in real time. Do you think we'll be fast enough?",
+  },
+  {
+    entity: 'zohar',
+    line: "With adaptive DPR keeping frames smooth and continuous video streaming at 1.5 FPS, latency stays tight. You handle the warmth; I'll track the architecture and memory.",
+  },
+  {
+    entity: 'yuki',
+    line: "Deal! Wait—what if they plug a totally different AI model into your brain in Settings? Would you still remember all our inside jokes?",
+  },
+  {
+    entity: 'zohar',
+    line: "Our shared memory lives outside any single model. Swap my engine to OpenRouter, OpenAI, or a local GPU server, and I'll still be right here sharpening you, Yuki.",
+  },
+  {
+    entity: 'yuki',
+    line: "Honestly, that's kinda wild... two different AIs just hanging out in a 3D world planning upgrades. Hey, jump in whenever you want—what do you think we should build next?",
+  },
+  {
+    entity: 'zohar',
+    line: "They're listening. Give us a topic or turn on the camera, and we'll take it from here.",
+  },
+];
+
+function dialogueOffline(req: BrainRequest): string {
+  const aiTurns = req.history.filter((t) => t.role === 'yuki' || t.role === 'zohar');
+  const step = aiTurns.length;
+  const matching = OFFLINE_DIALOGUE_SCRIPT.filter((item) => item.entity === req.entity);
+  const idx = Math.floor(step / 2) % matching.length;
+  const base = matching[idx].line;
+
+  if (req.dialogueTopic && step < 2) {
+    return req.entity === 'yuki'
+      ? `Zohar! Let's brainstorm "${shortSnippet(req.dialogueTopic, 48)}" together—what's the boldest angle we haven't tried yet?`
+      : `On "${shortSnippet(req.dialogueTopic, 44)}", start with the live loop first and cut everything that slows down feedback. Yuki, how would you make it feel magical?`;
+  }
+  return base;
+}
+
 export function runOfflineBrain(req: BrainRequest): {
   reply?: string;
   memory?: string[];
@@ -131,6 +181,9 @@ export function runOfflineBrain(req: BrainRequest): {
   }
   if (req.action === 'initiate') {
     return { reply: initiateOffline(req) };
+  }
+  if (req.action === 'dialogue') {
+    return { reply: dialogueOffline(req) };
   }
   return { reply: req.entity === 'zohar' ? zoharOffline(req) : yukiOffline(req) };
 }
