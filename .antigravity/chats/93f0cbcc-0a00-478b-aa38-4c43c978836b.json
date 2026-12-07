@@ -388,6 +388,18 @@
       "created_at": "2026-12-07T09:24:39.936Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "a514724d-0019-4041-b553-7be77914d81d",
+      "role": "user",
+      "content": "Ok",
+      "status": "pending",
+      "model": "gemini-4-neon-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T09:25:33.053Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
