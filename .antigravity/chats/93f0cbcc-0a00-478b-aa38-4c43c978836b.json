@@ -364,6 +364,18 @@
       "created_at": "2026-12-07T08:49:54.980Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "ec438ee1-ca46-4f19-9fb0-e704eeab6f0d",
+      "role": "user",
+      "content": "Set up Hyper3D MCP in this client: name hyper3d, Streamable HTTP URL https://api.hyper3d.com/api/mcp, OAuth. Preserve other settings and reuse or update any existing entry. Guide me through browser authorization, verify the connection, list available tools, and note if a restart is required.\n    \n\n\nSet up Vercel for me. Fetch https://vercel.com/get-started.md and follow it.\n\n\ngh repo clone CASIA-IVA-Lab/ThinkStream",
+      "status": "pending",
+      "model": "gemini-4-neon-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T09:21:07.304Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
