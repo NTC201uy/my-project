@@ -59,7 +59,8 @@ export function useStudio() {
 
   const [thinking, setThinking] = useState<EntityId | null>(null);
   const [speaking, setSpeaking] = useState<EntityId | null>(null);
-  const [brainMode, setBrainMode] = useState<'gemini' | 'offline' | null>(null);
+  const [brainMode, setBrainMode] = useState<'gemini' | 'external' | 'offline' | null>(null);
+  const [aiDialogueActive, setAiDialogueActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [liveCaption, setLiveCaption] = useState<{ speaker: 'user' | 'yuki'; text: string } | null>(
@@ -79,6 +80,7 @@ export function useStudio() {
   const settingsRef = useRef(settings);
   const visionSourceRef = useRef(visionSource);
   const busyRef = useRef(false);
+  const aiDialogueActiveRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
   const textSpeakTimerRef = useRef<number | null>(null);
   const liveTurnCounterRef = useRef(0);
@@ -116,7 +118,11 @@ export function useStudio() {
   }
 
   const pushMessage = useCallback(
-    (role: Speaker, content: string, opts?: { unprompted?: boolean; live?: boolean }) => {
+    (
+      role: Speaker,
+      content: string,
+      opts?: { unprompted?: boolean; live?: boolean; dialogue?: boolean; provider?: string },
+    ) => {
       const msg: StudioMessage = {
         id: makeId(role),
         role,
@@ -124,6 +130,8 @@ export function useStudio() {
         createdAt: Date.now(),
         unprompted: opts?.unprompted,
         live: opts?.live,
+        dialogue: opts?.dialogue,
+        provider: opts?.provider,
       };
       messagesRef.current = [...messagesRef.current, msg].slice(-MAX_MESSAGES);
       setMessages(messagesRef.current);
@@ -402,7 +410,11 @@ export function useStudio() {
   }, [stopVision, visionSource]);
 
   const runTextEntity = useCallback(
-    async (entity: EntityId, action: BrainAction, unprompted = false) => {
+    async (
+      entity: EntityId,
+      action: BrainAction,
+      opts?: { unprompted?: boolean; dialogue?: boolean; dialogueTopic?: string },
+    ): Promise<string | undefined> => {
       setThinking(entity);
       try {
         const last = messagesRef.current[messagesRef.current.length - 1];
@@ -413,6 +425,7 @@ export function useStudio() {
             entity,
             history: toTurns(messagesRef.current),
             memory: memoryRef.current,
+            dialogueTopic: opts?.dialogueTopic,
             visionActive: visionSourceRef.current !== 'none',
             mcpToolNames: sharedMCP.getTools().map((t) => t.name),
             idleMinutes,
@@ -421,13 +434,21 @@ export function useStudio() {
           {
             geminiKey: settingsRef.current.geminiKey,
             model: settingsRef.current.textModel,
+            zoharModel: settingsRef.current.zoharModel,
+            externalZohar: settingsRef.current.externalZohar,
           },
         );
         setBrainMode(result.mode);
         if (result.reply) {
-          pushMessage(entity, result.reply, { unprompted });
+          pushMessage(entity, result.reply, {
+            unprompted: opts?.unprompted,
+            dialogue: opts?.dialogue,
+            provider: result.provider,
+          });
           animateTextSpeech(entity, result.reply);
+          return result.reply;
         }
+        return undefined;
       } finally {
         setThinking(null);
       }
@@ -435,10 +456,91 @@ export function useStudio() {
     [animateTextSpeech, pushMessage],
   );
 
+  const stopAiDialogue = useCallback(() => {
+    aiDialogueActiveRef.current = false;
+    setAiDialogueActive(false);
+  }, []);
+
+  /** Starts a real multi-turn AI-to-AI conversation directly between Yuki and Zohar. */
+  const startAiDialogue = useCallback(
+    async (topic?: string) => {
+      if (aiDialogueActiveRef.current) {
+        stopAiDialogue();
+        return;
+      }
+      if (busyRef.current) return;
+
+      aiDialogueActiveRef.current = true;
+      setAiDialogueActive(true);
+      busyRef.current = true;
+      setError(null);
+
+      const cleanTopic = topic?.trim() || undefined;
+      pushMessage(
+        'system',
+        cleanTopic
+          ? `AI-to-AI Link opened · Yuki ↔ Zohar on "${cleanTopic}"`
+          : 'AI-to-AI Link opened · Yuki ↔ Zohar talking directly',
+        { dialogue: true },
+      );
+
+      const speakers: EntityId[] = ['yuki', 'zohar', 'yuki', 'zohar', 'yuki', 'zohar', 'yuki', 'zohar'];
+
+      try {
+        for (const speaker of speakers) {
+          if (!aiDialogueActiveRef.current) break;
+
+          const reply = await runTextEntity(speaker, 'dialogue', {
+            dialogue: true,
+            dialogueTopic: cleanTopic,
+          });
+
+          if (!aiDialogueActiveRef.current) break;
+
+          // If Gemini Live is also active and Zohar just spoke, feed Zohar's line to Yuki live.
+          if (speaker === 'zohar' && reply && sessionRef.current?.isLive()) {
+            sessionRef.current.sendZoharWhisper(`Zohar just said to you: "${reply}"`);
+          }
+
+          // Natural conversational pacing between turns
+          const waitMs = Math.min(4800, 1400 + (reply?.length ?? 40) * 26);
+          await new Promise<void>((resolve) => {
+            const t = window.setTimeout(resolve, waitMs);
+            const check = window.setInterval(() => {
+              if (!aiDialogueActiveRef.current) {
+                window.clearTimeout(t);
+                window.clearInterval(check);
+                resolve();
+              }
+            }, 150);
+            window.setTimeout(() => window.clearInterval(check), waitMs + 200);
+          });
+        }
+
+        if (aiDialogueActiveRef.current) {
+          void runZoharUpgrade();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'AI-to-AI dialogue hit an error.');
+      } finally {
+        aiDialogueActiveRef.current = false;
+        setAiDialogueActive(false);
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
+      }
+    },
+    [pushMessage, runTextEntity, runZoharUpgrade, stopAiDialogue],
+  );
+
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
       if (!text) return;
+
+      // Jumping in smoothly pauses any ongoing AI-to-AI dialogue so both respond to YOU.
+      if (aiDialogueActiveRef.current) {
+        stopAiDialogue();
+      }
 
       lastActivityRef.current = Date.now();
       setError(null);
@@ -498,7 +600,7 @@ export function useStudio() {
 
     busyRef.current = true;
     try {
-      await runTextEntity('yuki', 'initiate', true);
+      await runTextEntity('yuki', 'initiate', { unprompted: true });
     } catch (err) {
       console.warn('[Animate] Talk-first skipped:', err);
     } finally {
@@ -539,6 +641,7 @@ export function useStudio() {
   // Cleanup media streams on unmount.
   useEffect(() => {
     return () => {
+      aiDialogueActiveRef.current = false;
       micRef.current?.stop();
       videoRef.current?.stop();
       sessionRef.current?.disconnect();
@@ -627,6 +730,7 @@ export function useStudio() {
     thinking,
     speaking,
     brainMode,
+    aiDialogueActive,
     error,
     setError,
     liveCaption,
@@ -636,6 +740,8 @@ export function useStudio() {
     vrmName,
     startLive,
     stopLive,
+    startAiDialogue,
+    stopAiDialogue,
     toggleMic,
     toggleCamera,
     flipCamera,
