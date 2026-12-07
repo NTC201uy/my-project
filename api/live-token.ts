@@ -3,7 +3,7 @@ import { GoogleGenAI, Modality } from '@google/genai';
 import { DEFAULT_LIVE_MODEL } from '../shared/zoharPersona';
 
 interface ApiRequest extends IncomingMessage {
-  body?: { model?: string };
+  body?: unknown;
 }
 
 function send(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -36,7 +36,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
   try {
     let body: { model?: string } | undefined;
     if (req.body && typeof req.body === 'object') {
-      body = req.body;
+      body = req.body as { model?: string };
     } else if (typeof req.body === 'string' && req.body.trim()) {
       body = JSON.parse(req.body) as { model?: string };
     } else {

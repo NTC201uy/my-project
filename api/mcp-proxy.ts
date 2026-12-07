@@ -1,13 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+interface McpProxyBody {
+  url?: string;
+  token?: string;
+  sessionId?: string;
+  protocolVersion?: string;
+  payload?: unknown;
+}
+
 interface ApiRequest extends IncomingMessage {
-  body?: {
-    url?: string;
-    token?: string;
-    sessionId?: string;
-    protocolVersion?: string;
-    payload?: unknown;
-  };
+  body?: unknown;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -35,16 +37,16 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     return;
   }
   try {
-    let body: ApiRequest['body'];
+    let body: McpProxyBody;
     if (req.body && typeof req.body === 'object') {
-      body = req.body;
+      body = req.body as McpProxyBody;
     } else if (typeof req.body === 'string' && req.body.trim()) {
-      body = JSON.parse(req.body) as ApiRequest['body'];
+      body = JSON.parse(req.body) as McpProxyBody;
     } else {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
       const raw = Buffer.concat(chunks).toString('utf8');
-      body = raw ? (JSON.parse(raw) as ApiRequest['body']) : {};
+      body = raw ? (JSON.parse(raw) as McpProxyBody) : {};
     }
     if (!body?.url || !/^https?:\/\//i.test(body.url)) {
       sendJson(res, 400, { error: 'A valid http(s) MCP URL is required.' });
