@@ -132,6 +132,10 @@ export default function App() {
                 yukiName={core.yukiStatus.name}
                 twoAiDialogueActive={core.twoAiDialogueActive}
                 videoElement={core.videoElement}
+                yukiEyeCanvas={core.yukiEyeCanvas}
+                yukiEyesActive={core.yukiEyesOn}
+                yukiFreeWill={core.settings.yukiFreeWill}
+                onYukiEyeCanvas={core.handleYukiEyeCanvas}
                 vision={core.vision}
                 liveConnected={isLive}
                 memoryCount={core.memory.length}
@@ -322,13 +326,20 @@ export default function App() {
         </div>
       </header>
 
-      {/* Live 8 FPS StreamingVLM Vision Telemetry Bar */}
+      {/* Live 8 FPS StreamingVLM Vision Telemetry Bar + Yuki's 3D Eyes PiP */}
       <VisionTelemetryBar
         vision={core.vision}
+        yukiEyeCanvas={core.yukiEyeCanvas}
+        yukiName={core.yukiStatus.name}
+        yukiConnected={core.yukiStatus.connected}
         busy={core.thinking !== null}
         onReactNow={() => {
           setTranscriptOpen(true);
           void core.reactToStreamBurst('manual');
+        }}
+        onYukiLookNow={() => {
+          setTranscriptOpen(true);
+          void core.letYukiSeeAndExploreNow();
         }}
       />
 
@@ -377,6 +388,12 @@ export default function App() {
           mode={interactionMode}
           activeActor={activeActor}
           yukiConnected={core.yukiStatus.connected}
+          yukiFreeWill={core.settings.yukiFreeWill}
+          onToggleYukiFreeWill={core.toggleYukiFreeWill}
+          onYukiExploreNow={() => {
+            setTranscriptOpen(true);
+            void core.letYukiSeeAndExploreNow();
+          }}
           onSwitchActor={() => setActiveActor((p) => (p === 'yuki' ? 'zohar' : 'yuki'))}
           gizmoMode={gizmoMode}
           onGizmoMode={setGizmoMode}
@@ -400,6 +417,7 @@ export default function App() {
       <CommandDock
         liveState={core.liveState}
         visionSource={core.vision.source}
+        yukiEyesOn={core.yukiEyesOn}
         micOn={core.micOn}
         yukiConnected={core.yukiStatus.connected}
         twoAiActive={core.twoAiDialogueActive}
@@ -410,6 +428,7 @@ export default function App() {
         onToggleCamera={() => void core.toggleCamera()}
         onFlipCamera={() => void core.flipCamera()}
         onToggleScreen={() => void core.toggleScreen()}
+        onToggleYukiEyes={core.toggleYukiEyes}
         onToggleMic={() => void core.toggleMic()}
         onSend={(t) => {
           setTranscriptOpen(true);
