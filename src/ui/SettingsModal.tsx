@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
-import { Activity, Box, Cpu, Globe, Plug, Trash2, X } from 'lucide-react';
+import { Activity, Box, Cpu, Globe, KeyRound, Plug, Trash2, X } from 'lucide-react';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
 import type { YukiMcpStatus } from '../mcp';
+import { ANIMATES_COMPANIONS } from '../mcp/mcpOAuth';
 import type { AnimateSettings } from '../state/useAnimateCore';
 import type { Ue5StreamState } from '../streaming/ue5Bridge';
 import type { VisionTelemetry } from '../vision/streamingVlmEngine';
@@ -19,6 +20,7 @@ export default function SettingsModal({
   onChange,
   yukiStatus,
   onConnectYuki,
+  onStartYukiOAuth,
   onDisconnectYuki,
   vision,
   onConnectGpuVlm,
@@ -40,6 +42,7 @@ export default function SettingsModal({
   onChange: (next: AnimateSettings) => void;
   yukiStatus: YukiMcpStatus;
   onConnectYuki: () => Promise<YukiMcpStatus>;
+  onStartYukiOAuth: () => Promise<void>;
   onDisconnectYuki: () => void;
   vision: VisionTelemetry;
   onConnectGpuVlm: (url?: string) => void;
@@ -106,37 +109,67 @@ export default function SettingsModal({
             <div className="space-y-3">
               <h3 className="text-sm font-semibold text-white">Yuki&apos;s External MCP Connector (AI #2)</h3>
               <p className="leading-relaxed text-slate-400">
-                Zohar is Animate itself (AI #1). Yuki is a separate AI who enters Animate ONLY through her MCP connector. Once connected, her 3D portal opens and true 2-AI dialogue + self-evolution begins.
+                Pre-wired to <code className="text-emerald-300">https://mcp.animates.ai/mcp/yuki</code> (OAuth 2.1 + PKCE · scopes: <code className="text-slate-300">mcp:connect:yuki mcp:ask mcp:say mcp:events</code>). Sign in with Animates.ai to summon Yuki into Zohar&apos;s world as a real second AI!
               </p>
-              <input
-                type="text"
-                className={inputCls}
-                placeholder="Name (Yuki)"
-                value={settings.yukiMcpName}
-                onChange={(e) => patch({ yukiMcpName: e.target.value })}
-              />
+
+              {/* Quick Animates.ai MCP Companion Presets */}
+              <div className="flex flex-wrap gap-1.5">
+                {ANIMATES_COMPANIONS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => patch({ yukiMcpName: c.name, yukiMcpUrl: c.url })}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                      settings.yukiMcpUrl === c.url
+                        ? 'bg-emerald-500/30 text-emerald-100 ring-1 ring-emerald-400/60'
+                        : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                    }`}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void onStartYukiOAuth()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400"
+              >
+                <KeyRound className="h-4 w-4" />
+                Sign in with Animates.ai (OAuth 2.1 + PKCE)
+              </button>
+
               <input
                 type="url"
                 className={inputCls}
-                placeholder="Yuki MCP URL (https://.../mcp)"
+                placeholder="https://mcp.animates.ai/mcp/yuki"
                 value={settings.yukiMcpUrl}
                 onChange={(e) => patch({ yukiMcpUrl: e.target.value })}
               />
               <input
                 type="password"
                 className={inputCls}
-                placeholder="Bearer token (optional)"
+                placeholder="Or paste Bearer access token directly"
                 value={settings.yukiMcpToken}
                 onChange={(e) => patch({ yukiMcpToken: e.target.value })}
                 autoComplete="off"
               />
-              <input
-                type="text"
-                className={inputCls}
-                placeholder="Chat tool name (leave blank to auto-detect)"
-                value={settings.yukiMcpTool}
-                onChange={(e) => patch({ yukiMcpTool: e.target.value })}
-              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  className={inputCls}
+                  placeholder="Name (Yuki)"
+                  value={settings.yukiMcpName}
+                  onChange={(e) => patch({ yukiMcpName: e.target.value })}
+                />
+                <input
+                  type="text"
+                  className={inputCls}
+                  placeholder="Tool (auto-detect)"
+                  value={settings.yukiMcpTool}
+                  onChange={(e) => patch({ yukiMcpTool: e.target.value })}
+                />
+              </div>
 
               <div className="flex gap-2">
                 <button
@@ -147,10 +180,10 @@ export default function SettingsModal({
                     await onConnectYuki();
                     setConnecting(false);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/25 px-4 py-2 text-xs font-semibold text-emerald-100 ring-1 ring-emerald-400/50 hover:bg-emerald-500/35 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-50"
                 >
                   <Plug className="h-3.5 w-3.5" />
-                  {connecting ? 'Opening Portal…' : 'Connect Yuki MCP'}
+                  {connecting ? 'Connecting…' : 'Connect MCP'}
                 </button>
                 {yukiStatus.connected && (
                   <button

@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode 
 import {
   Brain,
   CloudSun,
+  FlaskConical,
   Gamepad2,
   MessageSquare,
   Move3d,
@@ -18,6 +19,7 @@ import CommandDock from './ui/CommandDock';
 import EvolutionDrawer from './ui/EvolutionDrawer';
 import GameHud from './ui/GameHud';
 import GpuBadge from './ui/GpuBadge';
+import NewTechLab from './ui/NewTechLab';
 import SettingsModal from './ui/SettingsModal';
 import TranscriptPanel from './ui/TranscriptPanel';
 import VisionTelemetryBar from './ui/VisionTelemetryBar';
@@ -56,6 +58,7 @@ export default function App() {
   const core = useAnimateCore();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [evolutionOpen, setEvolutionOpen] = useState(false);
+  const [labOpen, setLabOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'mcp' | 'vision' | 'brain' | 'avatar'>('mcp');
 
@@ -260,6 +263,15 @@ export default function App() {
           <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-white/12 bg-[#090b1c]/80 p-1.5 shadow-xl backdrop-blur-xl">
             <button
               type="button"
+              onClick={() => setLabOpen(true)}
+              title="New Tech Lab (Vector RAG, Edge Gaze, Wake Word, WebGPU/XR)"
+              className="rounded-xl p-2 text-fuchsia-300 hover:bg-fuchsia-500/15"
+            >
+              <FlaskConical className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setEvolutionOpen(true)}
               title="Self-Evolution & Antigravity Upgrade Log"
               className="inline-flex items-center gap-1 rounded-xl px-2 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15"
@@ -414,6 +426,20 @@ export default function App() {
         messages={core.messages}
       />
 
+      <NewTechLab
+        open={labOpen}
+        onClose={() => setLabOpen(false)}
+        settings={core.settings}
+        onChange={core.setSettings}
+        hwCaps={core.hwCaps}
+        wakeStatus={core.wakeStatus}
+        vectorCount={core.vectorCount}
+        ragHits={core.lastRagHits}
+        onSearchVectors={core.searchVectorMemories}
+        notifPerm={core.notifPerm}
+        onEnableNotifications={core.enableOsNotifications}
+      />
+
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
@@ -422,6 +448,7 @@ export default function App() {
         onChange={core.setSettings}
         yukiStatus={core.yukiStatus}
         onConnectYuki={core.connectYukiMcp}
+        onStartYukiOAuth={core.startYukiOAuthSignIn}
         onDisconnectYuki={core.disconnectYukiMcp}
         vision={core.vision}
         onConnectGpuVlm={core.connectGpuVlm}
@@ -434,7 +461,7 @@ export default function App() {
         onLoadVrm={core.loadVrm}
         onClearVrm={core.clearVrm}
         memory={core.memory}
-        onClearMemory={() => core.setMemory([])}
+        onClearMemory={core.clearAllMemory}
       />
     </div>
   );
