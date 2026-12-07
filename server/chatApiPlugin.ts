@@ -97,19 +97,19 @@ function attachChatRoute(
 
 export function chatApiPlugin(): Plugin {
   let mode = 'development';
-  let root = process.cwd();
+  let envDir = process.cwd();
 
   return {
     name: 'animate-chat-api',
     configResolved(config) {
       mode = config.mode;
-      root = config.root;
+      envDir = config.envDir || process.cwd();
     },
     configureServer(server) {
-      attachChatRoute(server.middlewares, () => loadEnv(mode, root, ''));
+      attachChatRoute(server.middlewares, () => loadEnv(mode, envDir, ''));
     },
     configurePreviewServer(server) {
-      attachChatRoute(server.middlewares, () => loadEnv(mode, root, ''));
+      attachChatRoute(server.middlewares, () => loadEnv(mode, envDir, ''));
     },
   };
 }
