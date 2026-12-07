@@ -7,7 +7,8 @@ interface TranscriptOverlayProps {
   open: boolean;
   onClose: () => void;
   messages: StudioMessage[];
-  thinking: EntityId | null;
+  thinking: EntityId | 'visitor' | null;
+  visitorName?: string;
   onQuickPrompt: (text: string) => void;
 }
 
@@ -26,6 +27,7 @@ export default function TranscriptOverlay({
   onClose,
   messages,
   thinking,
+  visitorName,
   onQuickPrompt,
 }: TranscriptOverlayProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -74,6 +76,7 @@ export default function TranscriptOverlay({
 
           const isUser = msg.role === 'user';
           const isZohar = msg.role === 'zohar';
+          const isVisitor = msg.role === 'visitor';
 
           return (
             <div
@@ -81,7 +84,14 @@ export default function TranscriptOverlay({
               className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
             >
               <span className="mb-1 px-1 text-[10px] font-medium text-slate-400">
-                {isUser ? 'Me' : isZohar ? 'Zohar' : 'Yuki'} · {formatTime(msg.createdAt)}
+                {isUser
+                  ? 'Me'
+                  : isVisitor
+                    ? `${msg.speakerName || visitorName || 'External AI'} (MCP)`
+                    : isZohar
+                      ? 'Zohar'
+                      : 'Yuki'}{' '}
+                · {formatTime(msg.createdAt)}
                 {msg.live && <span className="ml-1 text-rose-300">· live</span>}
                 {msg.dialogue && <span className="ml-1 text-sky-300">· AI↔AI</span>}
                 {msg.provider && msg.provider !== 'offline' && (
@@ -93,9 +103,11 @@ export default function TranscriptOverlay({
                 className={`max-w-[88%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap ${
                   isUser
                     ? 'rounded-br-sm bg-indigo-600/90 text-white'
-                    : isZohar
-                      ? 'rounded-bl-sm border border-sky-400/30 bg-sky-950/75 text-sky-100'
-                      : 'rounded-bl-sm border border-fuchsia-400/25 bg-white/10 text-slate-100'
+                    : isVisitor
+                      ? 'rounded-bl-sm border border-emerald-400/35 bg-emerald-950/75 text-emerald-100'
+                      : isZohar
+                        ? 'rounded-bl-sm border border-sky-400/30 bg-sky-950/75 text-sky-100'
+                        : 'rounded-bl-sm border border-fuchsia-400/25 bg-white/10 text-slate-100'
                 }`}
               >
                 {msg.content}
@@ -106,8 +118,20 @@ export default function TranscriptOverlay({
 
         {thinking && (
           <div className="flex items-center gap-2 text-xs text-slate-300">
-            <span className={thinking === 'zohar' ? 'text-sky-300' : 'text-fuchsia-300'}>
-              {thinking === 'zohar' ? 'Zohar' : 'Yuki'}
+            <span
+              className={
+                thinking === 'visitor'
+                  ? 'text-emerald-300'
+                  : thinking === 'zohar'
+                    ? 'text-sky-300'
+                    : 'text-fuchsia-300'
+              }
+            >
+              {thinking === 'visitor'
+                ? visitorName || 'External MCP AI'
+                : thinking === 'zohar'
+                  ? 'Zohar'
+                  : 'Yuki'}
             </span>
             <div className="flex gap-1">
               <span className="studio-dot h-1.5 w-1.5 rounded-full bg-current" />

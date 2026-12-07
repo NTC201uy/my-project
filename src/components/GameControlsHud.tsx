@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Box,
+  Hand,
+  Maximize2,
   Move,
   RefreshCw,
-  Rotate3d,
-  Maximize2,
   Repeat2,
+  Rotate3d,
+  Smile,
   Zap,
 } from 'lucide-react';
+import { commandYukiEmote, commandYukiGoTo, commandYukiToggleGrab } from '../world/autonomousAi';
 import {
   gameInput,
   type ControllableActor,
@@ -80,6 +83,10 @@ export default function GameControlsHud({
       if (e.code === 'Space') {
         e.preventDefault();
         gameInput.jumpQueued = true;
+        return;
+      }
+      if (e.code === 'KeyE') {
+        commandYukiToggleGrab();
         return;
       }
       if (
@@ -173,18 +180,52 @@ export default function GameControlsHud({
           </span>
         </div>
 
-        {/* Action Buttons (Jump/Altitude, Sprint, Switch Character) */}
+        {/* Action Buttons (Emotes, Grab/Toss, Jump/Altitude, Sprint, Switch Character) */}
         <div className="pointer-events-auto fixed right-4 bottom-32 z-20 flex flex-col items-end gap-2 sm:right-6 sm:bottom-24">
-          <button
-            type="button"
-            onClick={onSwitchActor}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-[#0b0d1f]/80 px-3 py-1.5 text-xs font-semibold text-white shadow-xl backdrop-blur-md transition hover:border-sky-400/50"
-          >
-            <Repeat2 className="h-3.5 w-3.5 text-sky-300" />
-            Playing: {activeActor === 'yuki' ? 'Yuki' : 'Zohar'}
-          </button>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => commandYukiEmote('wave')}
+              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#0b0d1f]/75 px-2.5 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-md hover:border-fuchsia-400/50 hover:text-white"
+            >
+              <Smile className="h-3 w-3 text-fuchsia-300" />
+              Wave
+            </button>
+            <button
+              type="button"
+              onClick={() => commandYukiGoTo('computer')}
+              className="rounded-full border border-white/15 bg-[#0b0d1f]/75 px-2.5 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-md hover:border-sky-400/50 hover:text-white"
+            >
+              Sit PC
+            </button>
+            <button
+              type="button"
+              onClick={() => commandYukiGoTo('terrace')}
+              className="rounded-full border border-white/15 bg-[#0b0d1f]/75 px-2.5 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-md hover:border-sky-400/50 hover:text-white"
+            >
+              Climb Stairs
+            </button>
+            <button
+              type="button"
+              onClick={onSwitchActor}
+              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#0b0d1f]/80 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xl backdrop-blur-md transition hover:border-sky-400/50"
+            >
+              <Repeat2 className="h-3 w-3 text-sky-300" />
+              {activeActor === 'yuki' ? 'Yuki' : 'Zohar'}
+            </button>
+          </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => commandYukiToggleGrab()}
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-emerald-400/45 bg-emerald-500/20 text-emerald-100 shadow-xl backdrop-blur-md hover:bg-emerald-500/35 active:scale-95"
+              title="Grab / Toss nearest glowing physics object (E)"
+              aria-label="Grab or toss object"
+            >
+              <Hand className="h-5 w-5" />
+            </button>
+
             <button
               type="button"
               onClick={() => {

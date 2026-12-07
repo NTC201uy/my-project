@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   Camera,
   CameraOff,
+  Eye,
   Mic,
   MicOff,
   Monitor,
@@ -24,6 +25,7 @@ interface LiveDockProps {
   onGoLive: () => void;
   onEndLive: () => void;
   onToggleAiDialogue: () => void;
+  onReactStream: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
   onToggleScreen: () => void;
@@ -41,6 +43,7 @@ export default function LiveDock({
   onGoLive,
   onEndLive,
   onToggleAiDialogue,
+  onReactStream,
   onToggleCamera,
   onFlipCamera,
   onToggleScreen,
@@ -99,6 +102,19 @@ export default function LiveDock({
               <Users className="h-3.5 w-3.5" />
               <span>{aiDialogueActive ? 'Stop AI' : 'AI Talk'}</span>
             </button>
+
+            {visionSource !== 'none' && (
+              <button
+                type="button"
+                onClick={onReactStream}
+                disabled={busy}
+                title="Make both AIs react to what's on your live stream right now"
+                className="inline-flex items-center gap-1 rounded-xl border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/35 disabled:opacity-50"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">React</span>
+              </button>
+            )}
 
             <button
               type="button"

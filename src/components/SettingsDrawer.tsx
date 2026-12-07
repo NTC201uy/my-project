@@ -1,8 +1,10 @@
 import { useRef, useState, type ReactNode } from 'react';
 import {
   Box,
+  Cpu,
   Download,
   Plug,
+  Portal,
   Sparkles,
   Trash2,
   Upload,

@@ -5,8 +5,10 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type { EntityId } from '../../shared/types';
 import type { VisionSource } from '../live/videoPipeline';
+import AtmosphereSky, { WEATHER_META, type WeatherTheme } from './AtmosphereSky';
 import ComputerRig from './ComputerRig';
 import ExpansiveWorld from './ExpansiveWorld';
+import ExternalAiAvatar from './ExternalAiAvatar';
 import {
   liveCoords,
   resetWorldCoords,
@@ -22,6 +24,7 @@ import {
   type GpuMetrics,
   type GpuQualityMode,
 } from './gpuTelemetry';
+import InteractiveProps from './InteractiveProps';
 import CustomGlbProp, { type CustomPropItem } from './MovableProp';
 import PostEffects from './PostEffects';
 import YukiAvatar from './YukiAvatar';
@@ -35,8 +38,8 @@ const CAMERA_PRESETS: Record<
 > = {
   studio: { pos: [0.1, 2.35, 5.8], target: [0, 1.35, -0.8] },
   computer: { pos: [0, 1.95, 0.85], target: [0, 1.68, -2.8] },
-  dialogue: { pos: [0.05, 1.75, 4.1], target: [0.05, 1.35, 0.7] },
-  world: { pos: [11.5, 9.2, 16.5], target: [0, 1.4, -1.0] },
+  dialogue: { pos: [0.25, 1.8, 4.4], target: [0.35, 1.35, 0.9] },
+  world: { pos: [11.5, 9.2, 16.5], target: [-1.0, 1.5, -1.2] },
 };
 
 function CameraController({
@@ -76,7 +79,6 @@ function CameraController({
   }, [interactionMode, activeActor, controlsRef]);
 
   useFrame(() => {
-    // Third-person game follow camera in Play Mode (preserves free orbit around the character!)
     if (interactionMode === 'play' && controlsRef.current) {
       const focus = activeActor === 'yuki' ? liveCoords.yukiPos : liveCoords.zoharPos;
       const targetY = focus.y + (activeActor === 'yuki' ? 1.25 : 0.05);
@@ -108,30 +110,33 @@ function CameraController({
   return null;
 }
 
-/** Luminous HDR pulse beam linking Yuki and Zohar during AI-to-AI dialogue. */
 function NeuralDialogueBeam({
   active,
   speaking,
+  visitorPresent,
 }: {
   active: boolean;
-  speaking: EntityId | null;
+  speaking: EntityId | 'visitor' | null;
+  visitorPresent: boolean;
 }) {
   const orbRef = useRef<THREE.Mesh>(null);
 
   useFrame(({ clock }) => {
     if (!orbRef.current || !active) return;
     const t = clock.elapsedTime;
-    const dir = speaking === 'zohar' ? -1 : 1;
+    const partnerPos = visitorPresent
+      ? new THREE.Vector3(2.65, 1.45, 1.85)
+      : liveCoords.zoharPos;
+    const dir = speaking === 'yuki' ? 1 : -1;
     const progress = (t * 0.9) % 1;
     const a = liveCoords.yukiPos;
-    const b = liveCoords.zoharPos;
-    const fromX = dir === 1 ? a.x : b.x;
-    const toX = dir === 1 ? b.x : a.x;
-    const fromZ = dir === 1 ? a.z : b.z;
-    const toZ = dir === 1 ? b.z : a.z;
+    const fromX = dir === 1 ? a.x : partnerPos.x;
+    const toX = dir === 1 ? partnerPos.x : a.x;
+    const fromZ = dir === 1 ? a.z : partnerPos.z;
+    const toZ = dir === 1 ? partnerPos.z : a.z;
     orbRef.current.position.set(
       THREE.MathUtils.lerp(fromX, toX, progress),
-      1.52 + Math.sin(progress * Math.PI) * 0.28,
+      1.55 + Math.sin(progress * Math.PI) * 0.3,
       THREE.MathUtils.lerp(fromZ, toZ, progress),
     );
   });
@@ -140,9 +145,15 @@ function NeuralDialogueBeam({
 
   return (
     <mesh ref={orbRef} position={[0, 1.5, 0.7]}>
-      <sphereGeometry args={[0.08, 14, 14]} />
+      <sphereGeometry args={[0.085, 14, 14]} />
       <meshBasicMaterial
-        color={speaking === 'zohar' ? [0.6, 2.4, 3.4] : [3.0, 1.0, 3.2]}
+        color={
+          speaking === 'visitor'
+            ? [0.5, 3.0, 1.8]
+            : speaking === 'zohar'
+              ? [0.6, 2.4, 3.4]
+              : [3.0, 1.0, 3.2]
+        }
         toneMapped={false}
       />
     </mesh>
@@ -150,13 +161,18 @@ function NeuralDialogueBeam({
 }
 
 interface StudioStageProps {
-  speaking: EntityId | null;
-  thinking: EntityId | null;
+  speaking: EntityId | 'visitor' | null;
+  thinking: EntityId | 'visitor' | null;
   memoryCount: number;
   videoElement: HTMLVideoElement | null;
   visionSource: VisionSource;
   liveConnected: boolean;
   aiDialogueActive: boolean;
+  visitorConnected: boolean;
+  visitorName: string;
+  weather: WeatherTheme;
+  onToggleWeather: () => void;
+  onTriggerAiTalk: () => void;
   cameraPreset: CameraPreset;
   interactionMode: InteractionMode;
   activeActor: ControllableActor;
@@ -180,6 +196,11 @@ export default function StudioStage({
   visionSource,
   liveConnected,
   aiDialogueActive,
+  visitorConnected,
+  visitorName,
+  weather,
+  onToggleWeather,
+  onTriggerAiTalk,
   cameraPreset,
   interactionMode,
   activeActor,
@@ -205,11 +226,11 @@ export default function StudioStage({
 
   const effectiveTier: ActiveQualityTier = gpuMode === 'auto' ? activeTier : gpuMode;
   const tierCfg = configForTier(effectiveTier);
+  const weatherMeta = WEATHER_META[weather];
   const watchingVision = visionSource !== 'none';
   const moveMode = interactionMode === 'move';
   const playMode = interactionMode === 'play';
 
-  // Clear gizmo selection when leaving Move 3D mode
   useEffect(() => {
     if (!moveMode) {
       setSelectedObject(null);
@@ -217,7 +238,6 @@ export default function StudioStage({
     }
   }, [moveMode, onSelectId]);
 
-  // Reset positions when user clicks Reset Layout
   useEffect(() => {
     if (resetSignal === 0) return;
     resetWorldCoords();
@@ -234,7 +254,6 @@ export default function StudioStage({
     onSelectId(null);
   }, [resetSignal, onSelectId]);
 
-  // Sync programmatic selection (e.g. clicking "Yuki" / "Zohar" / "Computer" chips in Move 3D toolbar)
   useEffect(() => {
     if (!moveMode) return;
     if (selectedId === 'yuki' && yukiRef.current) setSelectedObject(yukiRef.current);
@@ -245,7 +264,7 @@ export default function StudioStage({
 
   return (
     <Canvas
-      camera={{ position: CAMERA_PRESETS.studio.pos, fov: 46, near: 0.1, far: 150 }}
+      camera={{ position: CAMERA_PRESETS.studio.pos, fov: 46, near: 0.1, far: 160 }}
       dpr={tierCfg.dpr}
       shadows={tierCfg.shadows}
       gl={{
@@ -261,8 +280,8 @@ export default function StudioStage({
         }
       }}
     >
-      <color attach="background" args={['#050611']} />
-      <fog attach="fog" args={['#050611', 24, 72]} />
+      <color attach="background" args={[weatherMeta.fogColor]} />
+      <fog attach="fog" args={[weatherMeta.fogColor, 26, 78]} />
 
       <GpuGovernor
         mode={gpuMode}
@@ -272,6 +291,7 @@ export default function StudioStage({
       />
 
       <PostEffects enableBloom={tierCfg.bloom} />
+      <AtmosphereSky weather={weather} particleCount={tierCfg.sparkleCount} />
 
       <CameraController
         preset={cameraPreset}
@@ -280,24 +300,24 @@ export default function StudioStage({
         controlsRef={controlsRef}
       />
 
-      {/* Cinematic 3-point & horizon lighting */}
-      <ambientLight intensity={0.35} />
-      <hemisphereLight args={['#c4b5fd', '#0f172a', 0.55]} />
+      {/* Dynamic Weather-Aware Studio Lighting */}
+      <ambientLight intensity={0.36} />
+      <hemisphereLight args={[weatherMeta.keyLight, '#0f172a', 0.58]} />
       <directionalLight
         position={[-4, 8.5, 5]}
         intensity={1.65}
-        color="#fce7f3"
+        color={weatherMeta.keyLight}
         castShadow={tierCfg.shadows}
         shadow-mapSize={[1024, 1024]}
       />
-      <directionalLight position={[6, 5, -4]} intensity={1.2} color="#38bdf8" />
+      <directionalLight position={[6, 5, -4]} intensity={1.2} color={weatherMeta.rimLight} />
       <pointLight position={[0, 2.8, -1.6]} intensity={1.2} color="#818cf8" distance={9} />
 
       <Stars
-        radius={65}
+        radius={68}
         depth={35}
         count={tierCfg.starCount}
-        factor={3.2}
+        factor={3.0}
         saturation={0.35}
         fade
         speed={0.3}
@@ -306,19 +326,22 @@ export default function StudioStage({
         count={tierCfg.sparkleCount}
         scale={[18, 6, 18]}
         position={[0, 3.0, -1]}
-        size={2.4}
+        size={2.3}
         speed={0.22}
-        color="#c4b5fd"
+        color={weatherMeta.keyLight}
       />
 
-      {/* Massive Mirror-Reflective Instanced World */}
+      {/* Massive PBR Mirror-Reflective World + Walkable Glowing Stairs & Sky Terrace */}
       <ExpansiveWorld
         pillarCount={tierCfg.pillarCount}
         reflectorRes={tierCfg.reflectorRes}
         aiDialogueActive={aiDialogueActive}
       />
 
-      {/* Giant 3-Monitor Computer Rig & Spinning GPU Tower (Selectable & Movable!) */}
+      {/* Interactive Physics Orbs/Cubes, Creator Chair & Physical Desk Buttons */}
+      <InteractiveProps onToggleWeather={onToggleWeather} onTriggerAiTalk={onTriggerAiTalk} />
+
+      {/* Giant 3-Monitor Computer Rig & Spinning GPU Tower */}
       <group
         ref={computerRef}
         name="computer"
@@ -336,17 +359,18 @@ export default function StudioStage({
           gpuMetrics={gpuMetrics}
           aiDialogueActive={aiDialogueActive}
           memoryCount={memoryCount}
-          speaking={speaking}
+          speaking={speaking === 'yuki' || speaking === 'zohar' ? speaking : null}
         />
       </group>
 
-      {/* Playable & Movable Yuki */}
+      {/* Sculpted Multi-Jointed Yuki with Spring Hair/Cloth Physics & Autonomous AI */}
       <YukiAvatar
         ref={yukiRef}
         speaking={speaking === 'yuki'}
         thinking={thinking === 'yuki'}
         watchingVision={watchingVision}
-        talkingToZohar={aiDialogueActive}
+        talkingToZohar={aiDialogueActive && !visitorConnected}
+        visitorPresent={visitorConnected}
         playable={playMode && activeActor === 'yuki'}
         selectable={moveMode}
         selected={moveMode && selectedId === 'yuki'}
@@ -358,13 +382,13 @@ export default function StudioStage({
         getVocalAmplitude={getVocalAmplitude}
       />
 
-      {/* Playable, Companion-Following & Movable Zohar */}
+      {/* Zohar — Companion Drone & App Entity */}
       <ZoharEntity
         ref={zoharRef}
         speaking={speaking === 'zohar'}
         thinking={thinking === 'zohar'}
         watchingVision={watchingVision}
-        talkingToYuki={aiDialogueActive}
+        talkingToYuki={aiDialogueActive && !visitorConnected}
         playable={playMode && activeActor === 'zohar'}
         followYuki={playMode && activeActor === 'yuki'}
         selectable={moveMode}
@@ -376,7 +400,16 @@ export default function StudioStage({
         memoryCount={memoryCount}
       />
 
-      {/* Any User-Uploaded .glb / .gltf 3D Models */}
+      {/* External AI Arriving Through a Dimensional MCP Portal! */}
+      <ExternalAiAvatar
+        visible={visitorConnected}
+        name={visitorName}
+        speaking={speaking === 'visitor'}
+        thinking={thinking === 'visitor'}
+        watchingVision={watchingVision}
+      />
+
+      {/* User-Uploaded .glb / .gltf 3D Models */}
       {customProps.map((item) => (
         <CustomGlbProp
           key={item.id}
@@ -390,7 +423,6 @@ export default function StudioStage({
         />
       ))}
 
-      {/* Real 3D Transform Gizmo for dragging / rotating / scaling selected 3D models */}
       {moveMode && selectedObject && (
         <TransformControls
           object={selectedObject}
@@ -401,7 +433,11 @@ export default function StudioStage({
         />
       )}
 
-      <NeuralDialogueBeam active={aiDialogueActive} speaking={speaking} />
+      <NeuralDialogueBeam
+        active={aiDialogueActive}
+        speaking={speaking}
+        visitorPresent={visitorConnected}
+      />
 
       {tierCfg.contactShadows && (
         <ContactShadows position={[0, 0.015, 0]} opacity={0.45} scale={12} blur={2.4} far={3} />
@@ -413,7 +449,7 @@ export default function StudioStage({
         target={CAMERA_PRESETS.studio.target}
         enablePan={true}
         minDistance={2.2}
-        maxDistance={26}
+        maxDistance={28}
         minPolarAngle={Math.PI / 8}
         maxPolarAngle={Math.PI / 2.04}
       />
