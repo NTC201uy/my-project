@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Activity, Box, Cpu, ExternalLink, Globe, KeyRound, Plug, Trash2, X } from 'lucide-react';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
 import type { YukiMcpStatus } from '../mcp';
-import { ANIMATES_COMPANIONS } from '../mcp/mcpOAuth';
+import { ANIMATES_COMPANIONS, normalizeBackendUrl } from '../mcp/mcpOAuth';
 import type { AnimateSettings } from '../state/useAnimateCore';
 import type { Ue5StreamState } from '../streaming/ue5Bridge';
 import type { VisionTelemetry } from '../vision/streamingVlmEngine';
@@ -21,6 +21,7 @@ export default function SettingsModal({
   yukiStatus,
   backendOnline,
   oauthFeedback,
+  oauthAuthUrl,
   onConnectYuki,
   onStartYukiOAuth,
   onDisconnectYuki,
@@ -45,6 +46,7 @@ export default function SettingsModal({
   yukiStatus: YukiMcpStatus;
   backendOnline: boolean | null;
   oauthFeedback: string | null;
+  oauthAuthUrl: string | null;
   onConnectYuki: () => Promise<YukiMcpStatus>;
   onStartYukiOAuth: () => Promise<void>;
   onDisconnectYuki: () => void;
@@ -187,18 +189,42 @@ export default function SettingsModal({
               </button>
 
               {oauthFeedback && (
-                <div className="rounded-xl border border-rose-400/35 bg-rose-950/70 p-3 text-[11px] text-rose-100">
-                  {oauthFeedback}
+                <div className="space-y-2 rounded-xl border border-rose-400/35 bg-rose-950/70 p-3 text-[11px] text-rose-100">
+                  <p>{oauthFeedback}</p>
+                  {oauthAuthUrl && (
+                    <a
+                      href={oauthAuthUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-400 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-300"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Continue to Animates.ai Login
+                    </a>
+                  )}
                 </div>
               )}
 
-              <input
-                type="url"
-                className={inputCls}
-                placeholder="Optional Backend Bridge URL (e.g. https://my-project.vercel.app)"
-                value={settings.backendUrl}
-                onChange={(e) => patch({ backendUrl: e.target.value })}
-              />
+              <div className="space-y-1.5">
+                <input
+                  type="url"
+                  className={inputCls}
+                  placeholder="Your Vercel Backend URL (e.g. https://my-project.vercel.app)"
+                  value={settings.backendUrl}
+                  onChange={(e) => patch({ backendUrl: e.target.value })}
+                />
+                {settings.backendUrl.trim() && (
+                  <a
+                    href={normalizeBackendUrl(settings.backendUrl)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Tip: Open your Vercel app directly in Safari/Chrome for smoothest Sign-In
+                  </a>
+                )}
+              </div>
 
               <input
                 type="url"

@@ -449,6 +449,7 @@ export default function App() {
         yukiStatus={core.yukiStatus}
         backendOnline={core.backendOnline}
         oauthFeedback={core.oauthFeedback}
+        oauthAuthUrl={core.oauthAuthUrl}
         onConnectYuki={core.connectYukiMcp}
         onStartYukiOAuth={core.startYukiOAuthSignIn}
         onDisconnectYuki={core.disconnectYukiMcp}

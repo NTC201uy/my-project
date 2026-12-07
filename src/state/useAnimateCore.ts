@@ -86,7 +86,7 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   yukiMcpTool: '',
   backendUrl: '',
   gpuMode: 'auto',
-  weather: 'cyber_night',
+  weather: 'storm_meadow',
   spatialAudioOn: false,
   browserVoice: false,
   talkFirst: true,
@@ -193,6 +193,7 @@ export function useAnimateCore() {
   );
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [oauthFeedback, setOauthFeedback] = useState<string | null>(null);
+  const [oauthAuthUrl, setOauthAuthUrl] = useState<string | null>(null);
 
   const settingsRef = useRef(settings);
   const messagesRef = useRef(messages);
@@ -886,11 +887,18 @@ export function useAnimateCore() {
 
   const startYukiOAuthSignIn = useCallback(async () => {
     setError(null);
+    setOauthAuthUrl(null);
     setOauthFeedback('Starting OAuth 2.1 + PKCE handshake with Animates.ai…');
     try {
       const targetUrl = settingsRef.current.yukiMcpUrl.trim() || YUKI_DEFAULT_MCP_URL;
       const bUrl = settingsRef.current.backendUrl.trim() || undefined;
-      await startMcpOAuthFlow(targetUrl, settingsRef.current.yukiMcpName || 'Yuki', bUrl);
+      const res = await startMcpOAuthFlow(targetUrl, settingsRef.current.yukiMcpName || 'Yuki', bUrl);
+      if (res.openedExternally) {
+        setOauthAuthUrl(res.authUrl);
+        setOauthFeedback(
+          'Animates.ai login opened in a new browser tab (blocked inside frames). If your browser blocked the popup, tap the green "Continue to Animates.ai Login" link below!',
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OAuth 2.1 sign-in failed.';
       setOauthFeedback(msg);
@@ -1051,7 +1059,13 @@ export function useAnimateCore() {
   }, [setSettings]);
 
   const cycleWeather = useCallback(() => {
-    const list: WeatherTheme[] = ['cyber_night', 'golden_dusk', 'neon_rain', 'sakura_dawn'];
+    const list: WeatherTheme[] = [
+      'storm_meadow',
+      'cyber_night',
+      'golden_dusk',
+      'neon_rain',
+      'sakura_dawn',
+    ];
     setSettings((p) => {
       const next = list[(list.indexOf(p.weather) + 1) % list.length];
       spatialAudio.setWeather(next);
@@ -1129,6 +1143,7 @@ export function useAnimateCore() {
     notifPerm,
     backendOnline,
     oauthFeedback,
+    oauthAuthUrl,
     sendMessage,
     startTwoAiDialogue,
     reactToStreamBurst,
