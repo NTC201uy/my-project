@@ -88,7 +88,7 @@ function CustomVrmYuki({
 
   if (!vrm) return null;
   return (
-    <group ref={groupRef} position={[-0.75, 0, 0.25]}>
+    <group ref={groupRef} position={[-1.45, 0, 0.75]}>
       <primitive object={vrm.scene} />
     </group>
   );
