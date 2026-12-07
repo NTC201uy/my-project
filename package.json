@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && node -e \"require('fs').rmSync('assets',{recursive:true,force:true})\" && vite build",
+    "build": "tsc -b && vite build && node scripts/publish-preview.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

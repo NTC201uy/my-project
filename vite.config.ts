@@ -6,8 +6,8 @@ import { chatApiPlugin } from './server/chatApiPlugin';
 
 const projectRoot = fileURLToPath(new URL('.', import.meta.url));
 
-// The dev entry lives in src/index.html. `npm run build` writes the compiled
-// app to the project root (index.html + assets/) so static previews work.
+// The dev entry lives in src/index.html. `npm run build` compiles to dist/ and
+// then copies it to the project root (index.html + assets/) so static previews work.
 export default defineConfig({
   root: fileURLToPath(new URL('./src', import.meta.url)),
   envDir: projectRoot,
@@ -15,7 +15,7 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss(), chatApiPlugin()],
   build: {
-    outDir: projectRoot,
-    emptyOutDir: false,
+    outDir: fileURLToPath(new URL('./dist', import.meta.url)),
+    emptyOutDir: true,
   },
 });
