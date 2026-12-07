@@ -1,5 +1,6 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  CloudSun,
   Gamepad2,
   MessageSquare,
   Move3d,
@@ -7,6 +8,8 @@ import {
   RotateCcw,
   Settings,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import GameControlsHud from './components/GameControlsHud';
@@ -15,6 +18,7 @@ import LiveDock from './components/LiveDock';
 import SettingsDrawer from './components/SettingsDrawer';
 import TranscriptOverlay from './components/TranscriptOverlay';
 import { useStudio } from './state/useStudio';
+import { WEATHER_META } from './world/AtmosphereSky';
 import type {
   ControllableActor,
   GizmoMode,
@@ -58,7 +62,6 @@ export default function App() {
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('studio');
   const [gpuMetrics, setGpuMetrics] = useState<GpuMetrics>(INITIAL_GPU_METRICS);
 
-  // Game & 3D Model Movement state
   const [interactionMode, setInteractionMode] = useState<InteractionMode>('play');
   const [activeActor, setActiveActor] = useState<ControllableActor>('yuki');
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
@@ -66,7 +69,14 @@ export default function App() {
   const [resetSignal, setResetSignal] = useState(0);
   const [customProps, setCustomProps] = useState<CustomPropItem[]>([]);
 
-  // Cleanup custom GLB blob URLs on unmount
+  const ue5VideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (ue5VideoRef.current) {
+      ue5VideoRef.current.srcObject = studio.ue5Stream;
+    }
+  }, [studio.ue5Stream]);
+
   useEffect(() => {
     return () => {
       customProps.forEach((p) => URL.revokeObjectURL(p.url));
@@ -74,6 +84,7 @@ export default function App() {
   }, [customProps]);
 
   const isLive = studio.liveState === 'live';
+  const ue5Active = studio.ue5State === 'streaming' && studio.ue5Stream !== null;
 
   function handleToggleAiDialogue() {
     if (!studio.aiDialogueActive) {
@@ -101,44 +112,58 @@ export default function App() {
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#050611] text-slate-100 select-none">
-      {/* Full-Viewport Console-Grade 3D World */}
+      {/* Full-Viewport 3D Engine (or Cloud UE5 Pixel Streaming Video when connected!) */}
       <div
         aria-label="Yuki 3D Stage"
         data-testid="yuki-3d-stage"
         className="fixed inset-0 z-0"
       >
-        <StageErrorBoundary>
-          <Suspense
-            fallback={
-              <div className="flex h-full w-full items-center justify-center bg-[#050611] text-sm text-slate-400">
-                Loading Animate 3D Engine…
-              </div>
-            }
-          >
-            <StudioStage
-              speaking={studio.speaking}
-              thinking={studio.thinking}
-              memoryCount={studio.memory.length}
-              videoElement={studio.videoElement}
-              visionSource={studio.visionSource}
-              liveConnected={isLive}
-              aiDialogueActive={studio.aiDialogueActive}
-              cameraPreset={cameraPreset}
-              interactionMode={interactionMode}
-              activeActor={activeActor}
-              gizmoMode={gizmoMode}
-              selectedId={selectedId}
-              onSelectId={setSelectedId}
-              resetSignal={resetSignal}
-              customProps={customProps}
-              gpuMode={studio.settings.gpuMode}
-              gpuMetrics={gpuMetrics}
-              onGpuMetrics={setGpuMetrics}
-              vrmUrl={studio.vrmUrl}
-              getVocalAmplitude={studio.getVocalAmplitude}
-            />
-          </Suspense>
-        </StageErrorBoundary>
+        {ue5Active ? (
+          <video
+            ref={ue5VideoRef}
+            autoPlay
+            playsInline
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <StageErrorBoundary>
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#050611] text-sm text-slate-400">
+                  Loading Animate 3D Engine…
+                </div>
+              }
+            >
+              <StudioStage
+                speaking={studio.speaking}
+                thinking={studio.thinking}
+                memoryCount={studio.memory.length}
+                videoElement={studio.videoElement}
+                visionSource={studio.visionSource}
+                liveConnected={isLive}
+                aiDialogueActive={studio.aiDialogueActive}
+                visitorConnected={studio.visitorState.connected}
+                visitorName={studio.visitorState.name}
+                weather={studio.settings.weather}
+                onToggleWeather={studio.cycleWeather}
+                onTriggerAiTalk={handleToggleAiDialogue}
+                cameraPreset={cameraPreset}
+                interactionMode={interactionMode}
+                activeActor={activeActor}
+                gizmoMode={gizmoMode}
+                selectedId={selectedId}
+                onSelectId={setSelectedId}
+                resetSignal={resetSignal}
+                customProps={customProps}
+                gpuMode={studio.settings.gpuMode}
+                gpuMetrics={gpuMetrics}
+                onGpuMetrics={setGpuMetrics}
+                vrmUrl={studio.vrmUrl}
+                getVocalAmplitude={studio.getVocalAmplitude}
+              />
+            </Suspense>
+          </StageErrorBoundary>
+        )}
       </div>
 
       {/* Top Floating Glass HUD */}
@@ -153,13 +178,15 @@ export default function App() {
                 <h1 className="text-sm font-semibold tracking-tight text-white">Animate</h1>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ${
-                    isLive
-                      ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40'
-                      : studio.aiDialogueActive
-                        ? 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/40'
-                        : interactionMode === 'play'
-                          ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
-                          : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
+                    ue5Active
+                      ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40'
+                      : isLive
+                        ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40'
+                        : studio.aiDialogueActive
+                          ? 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/40'
+                          : interactionMode === 'play'
+                            ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
+                            : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
                   }`}
                 >
                   <span
@@ -171,87 +198,123 @@ export default function App() {
                           : 'bg-emerald-400'
                     }`}
                   />
-                  {isLive
-                    ? 'LIVE VISION'
-                    : studio.aiDialogueActive
-                      ? 'AI ↔ AI'
-                      : interactionMode === 'play'
-                        ? 'PLAY MODE'
-                        : interactionMode === 'move'
-                          ? 'MOVE 3D'
-                          : 'ORBIT'}
+                  {ue5Active
+                    ? 'UE5 GPU'
+                    : isLive
+                      ? 'LIVE VISION'
+                      : studio.aiDialogueActive
+                        ? 'AI ↔ AI'
+                        : interactionMode === 'play'
+                          ? 'PLAY MODE'
+                          : interactionMode === 'move'
+                            ? 'MOVE 3D'
+                            : 'ORBIT'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
                 {studio.liveDetail ||
-                  (interactionMode === 'play'
-                    ? 'Walk Yuki & Zohar around the 3D world'
-                    : interactionMode === 'move'
-                      ? 'Tap any 3D model to drag, rotate, or scale'
-                      : 'Yuki & Zohar · drag to orbit')}
+                  (studio.visitorState.connected
+                    ? `Yuki, Zohar & ${studio.visitorState.name} (MCP)`
+                    : interactionMode === 'play'
+                      ? 'Walk, climb stairs, grab glowing orbs'
+                      : interactionMode === 'move'
+                        ? 'Tap any 3D model to drag, rotate, or scale'
+                        : 'Yuki & Zohar · drag to orbit')}
               </p>
             </div>
           </div>
 
-          {/* Interaction Mode Switcher (Play / Move 3D / Orbit) + Camera Views */}
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-[#0b0d1f]/75 p-1 backdrop-blur-xl">
-              {(
-                [
-                  { id: 'play', label: 'Play', icon: Gamepad2 },
-                  { id: 'move', label: 'Move 3D', icon: Move3d },
-                  { id: 'orbit', label: 'Orbit', icon: Orbit },
-                ] as Array<{ id: InteractionMode; label: string; icon: typeof Gamepad2 }>
-              ).map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    setInteractionMode(id);
-                    if (id === 'move' && !selectedId) setSelectedId('yuki');
-                  }}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                    interactionMode === id
-                      ? 'bg-gradient-to-r from-fuchsia-500/40 to-indigo-500/40 text-white ring-1 ring-fuchsia-400/50'
-                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-
-            {interactionMode !== 'play' && (
-              <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0b0d1f]/70 p-1 backdrop-blur-xl">
-                {VIEW_PRESETS.map((view) => (
+          {/* Interaction Mode Switcher (Play / Move 3D / Orbit) + Weather + Views */}
+          {!ue5Active && (
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-[#0b0d1f]/75 p-1 backdrop-blur-xl">
+                {(
+                  [
+                    { id: 'play', label: 'Play', icon: Gamepad2 },
+                    { id: 'move', label: 'Move 3D', icon: Move3d },
+                    { id: 'orbit', label: 'Orbit', icon: Orbit },
+                  ] as Array<{ id: InteractionMode; label: string; icon: typeof Gamepad2 }>
+                ).map(({ id, label, icon: Icon }) => (
                   <button
-                    key={view.id}
+                    key={id}
                     type="button"
-                    onClick={() => setCameraPreset(view.id)}
-                    className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-                      cameraPreset === view.id
-                        ? 'bg-white/18 text-white'
-                        : 'text-slate-400 hover:bg-white/8 hover:text-slate-200'
+                    onClick={() => {
+                      setInteractionMode(id);
+                      if (id === 'move' && !selectedId) setSelectedId('yuki');
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                      interactionMode === id
+                        ? 'bg-gradient-to-r from-fuchsia-500/40 to-indigo-500/40 text-white ring-1 ring-fuchsia-400/50'
+                        : 'text-slate-400 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    {view.label}
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{label}</span>
                   </button>
                 ))}
               </div>
-            )}
-          </div>
+
+              <button
+                type="button"
+                onClick={studio.cycleWeather}
+                title="Cycle Weather & Skybox"
+                className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-[#0b0d1f]/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 backdrop-blur-xl transition hover:border-sky-400/40 hover:text-white"
+              >
+                <CloudSun className="h-3.5 w-3.5 text-amber-300" />
+                <span>{WEATHER_META[studio.settings.weather].label}</span>
+              </button>
+
+              {interactionMode !== 'play' && (
+                <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0b0d1f]/70 p-1 backdrop-blur-xl">
+                  {VIEW_PRESETS.map((view) => (
+                    <button
+                      key={view.id}
+                      type="button"
+                      onClick={() => setCameraPreset(view.id)}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                        cameraPreset === view.id
+                          ? 'bg-white/18 text-white'
+                          : 'text-slate-400 hover:bg-white/8 hover:text-slate-200'
+                      }`}
+                    >
+                      {view.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Right Controls + Real-Time GPU Indicator & FPS Boost */}
+        {/* Right Controls: GPU Indicator + 3D Spatial Audio + Chat + Settings */}
         <div className="flex items-center gap-1.5">
-          <GpuHud
-            metrics={gpuMetrics}
-            mode={studio.settings.gpuMode}
-            onModeChange={(gpuMode) => studio.setSettings({ ...studio.settings, gpuMode })}
-          />
+          {!ue5Active && (
+            <GpuHud
+              metrics={gpuMetrics}
+              mode={studio.settings.gpuMode}
+              onModeChange={(gpuMode) => studio.setSettings({ ...studio.settings, gpuMode })}
+            />
+          )}
 
           <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-white/12 bg-[#0b0d1f]/75 p-1.5 shadow-xl backdrop-blur-xl">
+            <button
+              type="button"
+              onClick={studio.toggleSpatialAudio}
+              aria-label={studio.settings.spatialAudioOn ? 'Mute 3D audio' : 'Enable 3D spatial audio'}
+              title={studio.settings.spatialAudioOn ? '3D Spatial Audio ON' : '3D Spatial Audio OFF'}
+              className={`rounded-xl p-2 transition ${
+                studio.settings.spatialAudioOn
+                  ? 'bg-sky-500/25 text-sky-200'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              {studio.settings.spatialAudioOn ? (
+                <Volume2 className="h-4 w-4" />
+              ) : (
+                <VolumeX className="h-4 w-4" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setTranscriptOpen((v) => !v)}
@@ -281,7 +344,7 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Settings"
-              title="Settings (Gemini, Second AI, VRM, MCP)"
+              title="Settings (Gemini, External AI MCP Portal, UE5, VRM)"
               className="rounded-xl p-2 text-slate-300 transition hover:bg-white/10 hover:text-white"
             >
               <Settings className="h-4 w-4" />
@@ -291,18 +354,20 @@ export default function App() {
       </header>
 
       {/* Play Mode Touch Joystick / Move 3D Gizmo Toolbar */}
-      <GameControlsHud
-        mode={interactionMode}
-        activeActor={activeActor}
-        onSwitchActor={() => setActiveActor((prev) => (prev === 'yuki' ? 'zohar' : 'yuki'))}
-        gizmoMode={gizmoMode}
-        onGizmoModeChange={setGizmoMode}
-        selectedId={selectedId}
-        onSelectId={setSelectedId}
-        customProps={customProps}
-        onAddGlbFile={handleAddGlbFile}
-        onResetLayout={() => setResetSignal((n) => n + 1)}
-      />
+      {!ue5Active && (
+        <GameControlsHud
+          mode={interactionMode}
+          activeActor={activeActor}
+          onSwitchActor={() => setActiveActor((prev) => (prev === 'yuki' ? 'zohar' : 'yuki'))}
+          gizmoMode={gizmoMode}
+          onGizmoModeChange={setGizmoMode}
+          selectedId={selectedId}
+          onSelectId={setSelectedId}
+          customProps={customProps}
+          onAddGlbFile={handleAddGlbFile}
+          onResetLayout={() => setResetSignal((n) => n + 1)}
+        />
+      )}
 
       {/* Zohar Whisper Banner */}
       {studio.zoharWhisper && (
@@ -362,10 +427,11 @@ export default function App() {
         onClose={() => setTranscriptOpen(false)}
         messages={studio.messages}
         thinking={studio.thinking}
+        visitorName={studio.visitorState.name}
         onQuickPrompt={(text) => void studio.sendMessage(text)}
       />
 
-      {/* Bottom Live Video, AI-to-AI & Chat Dock */}
+      {/* Bottom Live Video, AI-to-AI, Reactive Stream & Chat Dock */}
       <LiveDock
         liveState={studio.liveState}
         visionSource={studio.visionSource}
@@ -375,6 +441,10 @@ export default function App() {
         onGoLive={() => void studio.startLive()}
         onEndLive={studio.stopLive}
         onToggleAiDialogue={handleToggleAiDialogue}
+        onReactStream={() => {
+          setTranscriptOpen(true);
+          void studio.reactToLiveStream();
+        }}
         onToggleCamera={() => void studio.toggleCamera()}
         onFlipCamera={() => void studio.flipCamera()}
         onToggleScreen={() => void studio.toggleScreen()}
@@ -396,6 +466,13 @@ export default function App() {
         onMemoryChange={studio.setMemory}
         mcpStatus={studio.mcpStatus}
         onConnectMCP={studio.connectMCP}
+        visitorState={studio.visitorState}
+        onConnectVisitor={studio.connectExternalVisitor}
+        onDisconnectVisitor={studio.disconnectExternalVisitor}
+        ue5State={studio.ue5State}
+        ue5Detail={studio.ue5Detail}
+        onConnectUe5={studio.connectUe5}
+        onDisconnectUe5={studio.disconnectUe5}
         vrmName={studio.vrmName}
         onLoadVrm={studio.loadVrmFile}
         onClearVrm={studio.clearVrm}

@@ -3,8 +3,8 @@ import {
   Box,
   Cpu,
   Download,
+  Globe,
   Plug,
-  Portal,
   Sparkles,
   Trash2,
   Upload,
@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../../shared/entities';
 import type { MCPStatus } from '../mcp';
+import type { VisitorConnection } from '../mcp/mcpVisitors';
 import type { StudioSettings } from '../state/storage';
 import type { AnimateSoulExport } from '../state/useStudio';
+import type { Ue5StreamState } from '../streaming/ue5Bridge';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -24,6 +26,13 @@ interface SettingsDrawerProps {
   onMemoryChange: (next: string[]) => void;
   mcpStatus: MCPStatus;
   onConnectMCP: (url?: string, token?: string) => Promise<MCPStatus>;
+  visitorState: VisitorConnection;
+  onConnectVisitor: (params?: { url?: string; token?: string; name?: string; tool?: string }) => Promise<VisitorConnection>;
+  onDisconnectVisitor: () => void;
+  ue5State: Ue5StreamState;
+  ue5Detail: string;
+  onConnectUe5: (url?: string) => void;
+  onDisconnectUe5: () => void;
   vrmName: string | null;
   onLoadVrm: (file: File) => void;
   onClearVrm: () => void;
@@ -86,6 +95,13 @@ export default function SettingsDrawer(props: SettingsDrawerProps) {
     onMemoryChange,
     mcpStatus,
     onConnectMCP,
+    visitorState,
+    onConnectVisitor,
+    onDisconnectVisitor,
+    ue5State,
+    ue5Detail,
+    onConnectUe5,
+    onDisconnectUe5,
     vrmName,
     onLoadVrm,
     onClearVrm,
@@ -95,6 +111,7 @@ export default function SettingsDrawer(props: SettingsDrawerProps) {
   } = props;
 
   const [connectingMcp, setConnectingMcp] = useState(false);
+  const [connectingVisitor, setConnectingVisitor] = useState(false);
   const [importNote, setImportNote] = useState<string | null>(null);
   const soulInputRef = useRef<HTMLInputElement | null>(null);
   const vrmInputRef = useRef<HTMLInputElement | null>(null);
@@ -291,6 +308,11 @@ export default function SettingsDrawer(props: SettingsDrawerProps) {
             onChange={(v) => patch({ proactiveAudio: v })}
           />
           <Toggle
+            label="Reactive stream watch-party (auto-react to video)"
+            checked={settings.streamAutoReact}
+            onChange={(v) => patch({ streamAutoReact: v })}
+          />
+          <Toggle
             label="Browser voice when not Live"
             checked={settings.browserVoiceFallback}
             onChange={(v) => patch({ browserVoiceFallback: v })}
@@ -319,6 +341,119 @@ export default function SettingsDrawer(props: SettingsDrawerProps) {
               Speak now
             </button>
           </div>
+        </Section>
+
+        <Section
+          title="External AI MCP Portal (Cross-World AI-to-AI)"
+          hint="Bring a completely separate AI born outside Animate into Yuki's 3D world through its MCP connector. Once connected, a glowing portal opens, its 3D avatar arrives, and Yuki talks with it via MCP tools/call—even reacting together to your live stream!"
+        >
+          <input
+            type="text"
+            className={inputCls}
+            placeholder="Visitor AI Name (e.g. Nova / Claude Agent)"
+            value={settings.visitorMcpName}
+            onChange={(e) => patch({ visitorMcpName: e.target.value })}
+          />
+          <input
+            type="url"
+            className={inputCls}
+            placeholder="External AI MCP URL (https://.../mcp)"
+            value={settings.visitorMcpUrl}
+            onChange={(e) => patch({ visitorMcpUrl: e.target.value })}
+          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              type="password"
+              className={inputCls}
+              placeholder="Bearer token (optional)"
+              value={settings.visitorMcpToken}
+              onChange={(e) => patch({ visitorMcpToken: e.target.value })}
+              autoComplete="off"
+            />
+            <input
+              type="text"
+              className={inputCls}
+              placeholder="Chat tool name (auto-detected)"
+              value={settings.visitorMcpTool}
+              onChange={(e) => patch({ visitorMcpTool: e.target.value })}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setConnectingVisitor(true);
+                await onConnectVisitor({
+                  url: settings.visitorMcpUrl,
+                  token: settings.visitorMcpToken,
+                  name: settings.visitorMcpName,
+                  tool: settings.visitorMcpTool,
+                });
+                setConnectingVisitor(false);
+              }}
+              disabled={connectingVisitor}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500/25 px-3.5 py-2 text-xs font-semibold text-emerald-100 ring-1 ring-emerald-400/40 hover:bg-emerald-500/35 disabled:opacity-50"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              {connectingVisitor ? 'Opening Portal…' : 'Open MCP Portal'}
+            </button>
+            {visitorState.connected && (
+              <button
+                type="button"
+                onClick={onDisconnectVisitor}
+                className="rounded-xl border border-white/12 px-3 py-2 text-xs text-slate-300 hover:bg-white/10"
+              >
+                Close Portal
+              </button>
+            )}
+          </div>
+          <div
+            className={`rounded-xl px-3 py-2 text-xs ${
+              visitorState.connected
+                ? 'border border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
+                : 'border border-white/10 bg-white/5 text-slate-400'
+            }`}
+          >
+            {visitorState.statusMessage}
+          </div>
+        </Section>
+
+        <Section
+          title="UE5 Cloud GPU Pixel Streaming (PS5-Class Path)"
+          hint="Connect Animate to a remote GPU server running Unreal Engine 5 Pixel Streaming (wss://...). Animate displays the WebRTC UE5 render full-screen while forwarding Yuki, Zohar & MCP events straight to UE5 Blueprints."
+        >
+          <input
+            type="url"
+            className={inputCls}
+            placeholder="wss://your-ue5-gpu-server:8888"
+            value={settings.ue5SignallingUrl}
+            onChange={(e) => patch({ ue5SignallingUrl: e.target.value })}
+          />
+          <div className="flex items-center gap-2">
+            {ue5State === 'streaming' || ue5State === 'connecting' ? (
+              <button
+                type="button"
+                onClick={onDisconnectUe5}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/25 px-3.5 py-2 text-xs font-semibold text-rose-100 ring-1 ring-rose-400/40 hover:bg-rose-500/35"
+              >
+                Disconnect UE5
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onConnectUe5(settings.ue5SignallingUrl)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500/25 px-3.5 py-2 text-xs font-semibold text-indigo-100 ring-1 ring-indigo-400/40 hover:bg-indigo-500/35"
+              >
+                <Cpu className="h-3.5 w-3.5" />
+                Connect UE5 Stream
+              </button>
+            )}
+          </div>
+          {ue5Detail && (
+            <p className={`text-xs ${ue5State === 'error' ? 'text-rose-300' : 'text-sky-300'}`}>
+              {ue5Detail}
+            </p>
+          )}
         </Section>
 
         <Section
