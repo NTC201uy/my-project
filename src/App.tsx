@@ -1,17 +1,28 @@
-import { Component, lazy, Suspense, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import {
+  Gamepad2,
   MessageSquare,
+  Move3d,
+  Orbit,
   RotateCcw,
   Settings,
   Sparkles,
   X,
 } from 'lucide-react';
+import GameControlsHud from './components/GameControlsHud';
 import GpuHud from './components/GpuHud';
 import LiveDock from './components/LiveDock';
 import SettingsDrawer from './components/SettingsDrawer';
 import TranscriptOverlay from './components/TranscriptOverlay';
 import { useStudio } from './state/useStudio';
+import type {
+  ControllableActor,
+  GizmoMode,
+  InteractionMode,
+  SelectableId,
+} from './world/gameControls';
 import { INITIAL_GPU_METRICS, type GpuMetrics } from './world/gpuTelemetry';
+import type { CustomPropItem } from './world/MovableProp';
 import type { CameraPreset } from './world/StudioStage';
 
 const StudioStage = lazy(() => import('./world/StudioStage'));
@@ -42,24 +53,55 @@ class StageErrorBoundary extends Component<{ children: ReactNode }, { failed: bo
 
 export default function App() {
   const studio = useStudio();
-  const [transcriptOpen, setTranscriptOpen] = useState(true);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('studio');
   const [gpuMetrics, setGpuMetrics] = useState<GpuMetrics>(INITIAL_GPU_METRICS);
+
+  // Game & 3D Model Movement state
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('play');
+  const [activeActor, setActiveActor] = useState<ControllableActor>('yuki');
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [selectedId, setSelectedId] = useState<SelectableId | null>(null);
+  const [resetSignal, setResetSignal] = useState(0);
+  const [customProps, setCustomProps] = useState<CustomPropItem[]>([]);
+
+  // Cleanup custom GLB blob URLs on unmount
+  useEffect(() => {
+    return () => {
+      customProps.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, [customProps]);
 
   const isLive = studio.liveState === 'live';
 
   function handleToggleAiDialogue() {
     if (!studio.aiDialogueActive) {
+      setInteractionMode('orbit');
       setCameraPreset('dialogue');
       setTranscriptOpen(true);
     }
     void studio.startAiDialogue();
   }
 
+  function handleAddGlbFile(file: File) {
+    const id = `prop-${Date.now()}`;
+    const url = URL.createObjectURL(file);
+    const offset = customProps.length * 1.4;
+    const item: CustomPropItem = {
+      id,
+      name: file.name,
+      url,
+      position: [offset - 0.5, 0, 2.2],
+    };
+    setCustomProps((prev) => [...prev, item]);
+    setInteractionMode('move');
+    setSelectedId(id);
+  }
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#050611] text-slate-100 select-none">
-      {/* Full-Viewport Expanded 3D Spatial World & Computer Workstation */}
+      {/* Full-Viewport Console-Grade 3D World */}
       <div
         aria-label="Yuki 3D Stage"
         data-testid="yuki-3d-stage"
@@ -69,7 +111,7 @@ export default function App() {
           <Suspense
             fallback={
               <div className="flex h-full w-full items-center justify-center bg-[#050611] text-sm text-slate-400">
-                Entering Animate Observatory…
+                Loading Animate 3D Engine…
               </div>
             }
           >
@@ -82,6 +124,13 @@ export default function App() {
               liveConnected={isLive}
               aiDialogueActive={studio.aiDialogueActive}
               cameraPreset={cameraPreset}
+              interactionMode={interactionMode}
+              activeActor={activeActor}
+              gizmoMode={gizmoMode}
+              selectedId={selectedId}
+              onSelectId={setSelectedId}
+              resetSignal={resetSignal}
+              customProps={customProps}
               gpuMode={studio.settings.gpuMode}
               gpuMetrics={gpuMetrics}
               onGpuMetrics={setGpuMetrics}
@@ -108,9 +157,9 @@ export default function App() {
                       ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40'
                       : studio.aiDialogueActive
                         ? 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/40'
-                        : studio.brainMode === 'gemini' || studio.brainMode === 'external'
-                          ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/30'
-                          : 'bg-white/10 text-slate-300'
+                        : interactionMode === 'play'
+                          ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
+                          : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
                   }`}
                 >
                   <span
@@ -119,36 +168,78 @@ export default function App() {
                         ? 'bg-rose-400 animate-pulse'
                         : studio.aiDialogueActive
                           ? 'bg-fuchsia-300 animate-pulse'
-                          : studio.brainMode === 'gemini' || studio.brainMode === 'external'
-                            ? 'bg-emerald-400'
-                            : 'bg-amber-300'
+                          : 'bg-emerald-400'
                     }`}
                   />
-                  {isLive ? 'LIVE VISION' : studio.aiDialogueActive ? 'AI ↔ AI' : 'STUDIO'}
+                  {isLive
+                    ? 'LIVE VISION'
+                    : studio.aiDialogueActive
+                      ? 'AI ↔ AI'
+                      : interactionMode === 'play'
+                        ? 'PLAY MODE'
+                        : interactionMode === 'move'
+                          ? 'MOVE 3D'
+                          : 'ORBIT'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {studio.liveDetail || 'Yuki & Zohar · drag or switch view'}
+                {studio.liveDetail ||
+                  (interactionMode === 'play'
+                    ? 'Walk Yuki & Zohar around the 3D world'
+                    : interactionMode === 'move'
+                      ? 'Tap any 3D model to drag, rotate, or scale'
+                      : 'Yuki & Zohar · drag to orbit')}
               </p>
             </div>
           </div>
 
-          {/* 1-Tap Camera Presets for exploring the bigger world & computer */}
-          <div className="pointer-events-auto flex w-fit items-center gap-1 rounded-xl border border-white/10 bg-[#0b0d1f]/70 p-1 backdrop-blur-xl">
-            {VIEW_PRESETS.map((view) => (
-              <button
-                key={view.id}
-                type="button"
-                onClick={() => setCameraPreset(view.id)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                  cameraPreset === view.id
-                    ? 'bg-white/18 text-white'
-                    : 'text-slate-400 hover:bg-white/8 hover:text-slate-200'
-                }`}
-              >
-                {view.label}
-              </button>
-            ))}
+          {/* Interaction Mode Switcher (Play / Move 3D / Orbit) + Camera Views */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-[#0b0d1f]/75 p-1 backdrop-blur-xl">
+              {(
+                [
+                  { id: 'play', label: 'Play', icon: Gamepad2 },
+                  { id: 'move', label: 'Move 3D', icon: Move3d },
+                  { id: 'orbit', label: 'Orbit', icon: Orbit },
+                ] as Array<{ id: InteractionMode; label: string; icon: typeof Gamepad2 }>
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setInteractionMode(id);
+                    if (id === 'move' && !selectedId) setSelectedId('yuki');
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    interactionMode === id
+                      ? 'bg-gradient-to-r from-fuchsia-500/40 to-indigo-500/40 text-white ring-1 ring-fuchsia-400/50'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {interactionMode !== 'play' && (
+              <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0b0d1f]/70 p-1 backdrop-blur-xl">
+                {VIEW_PRESETS.map((view) => (
+                  <button
+                    key={view.id}
+                    type="button"
+                    onClick={() => setCameraPreset(view.id)}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                      cameraPreset === view.id
+                        ? 'bg-white/18 text-white'
+                        : 'text-slate-400 hover:bg-white/8 hover:text-slate-200'
+                    }`}
+                  >
+                    {view.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -165,7 +256,7 @@ export default function App() {
               type="button"
               onClick={() => setTranscriptOpen((v) => !v)}
               aria-label={transcriptOpen ? 'Hide transcript' : 'Show transcript'}
-              title={transcriptOpen ? 'Hide transcript' : 'Show transcript'}
+              title={transcriptOpen ? 'Hide chat' : 'Show chat'}
               className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-medium transition ${
                 transcriptOpen
                   ? 'bg-white/15 text-white'
@@ -198,6 +289,20 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Play Mode Touch Joystick / Move 3D Gizmo Toolbar */}
+      <GameControlsHud
+        mode={interactionMode}
+        activeActor={activeActor}
+        onSwitchActor={() => setActiveActor((prev) => (prev === 'yuki' ? 'zohar' : 'yuki'))}
+        gizmoMode={gizmoMode}
+        onGizmoModeChange={setGizmoMode}
+        selectedId={selectedId}
+        onSelectId={setSelectedId}
+        customProps={customProps}
+        onAddGlbFile={handleAddGlbFile}
+        onResetLayout={() => setResetSignal((n) => n + 1)}
+      />
 
       {/* Zohar Whisper Banner */}
       {studio.zoharWhisper && (
@@ -274,7 +379,10 @@ export default function App() {
         onFlipCamera={() => void studio.flipCamera()}
         onToggleScreen={() => void studio.toggleScreen()}
         onToggleMic={() => void studio.toggleMic()}
-        onSend={(text) => void studio.sendMessage(text)}
+        onSend={(text) => {
+          setTranscriptOpen(true);
+          void studio.sendMessage(text);
+        }}
         onTyping={studio.noteActivity}
       />
 
@@ -291,7 +399,10 @@ export default function App() {
         vrmName={studio.vrmName}
         onLoadVrm={studio.loadVrmFile}
         onClearVrm={studio.clearVrm}
-        onNudgeTalkFirst={() => void studio.initiateConversation()}
+        onNudgeTalkFirst={() => {
+          setTranscriptOpen(true);
+          void studio.initiateConversation();
+        }}
         exportSoul={studio.exportSoul}
         importSoul={studio.importSoul}
       />
