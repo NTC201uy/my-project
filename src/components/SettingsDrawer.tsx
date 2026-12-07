@@ -189,6 +189,55 @@ export default function SettingsDrawer(props: SettingsDrawerProps) {
         </Section>
 
         <Section
+          title="Second AI Brain (Zohar — AI-to-AI)"
+          hint="Optional: run Zohar on a different Gemini model OR any OpenAI-compatible API (OpenAI, OpenRouter, Groq, local Ollama/vLLM) so two genuinely different AIs talk to each other."
+        >
+          <input
+            type="text"
+            className={inputCls}
+            placeholder="Zohar Gemini model (e.g. gemini-2.5-pro)"
+            value={settings.zoharModel}
+            onChange={(e) => patch({ zoharModel: e.target.value })}
+          />
+          <input
+            type="url"
+            className={inputCls}
+            placeholder="Or OpenAI-compatible URL (e.g. https://openrouter.ai/api/v1/chat/completions)"
+            value={settings.externalZohar?.endpointUrl ?? ''}
+            onChange={(e) =>
+              patch({
+                externalZohar: { ...settings.externalZohar, endpointUrl: e.target.value },
+              })
+            }
+          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              type="password"
+              className={inputCls}
+              placeholder="Second AI API key"
+              value={settings.externalZohar?.apiKey ?? ''}
+              onChange={(e) =>
+                patch({
+                  externalZohar: { ...settings.externalZohar, apiKey: e.target.value },
+                })
+              }
+              autoComplete="off"
+            />
+            <input
+              type="text"
+              className={inputCls}
+              placeholder="Model (e.g. gpt-4o-mini)"
+              value={settings.externalZohar?.model ?? ''}
+              onChange={(e) =>
+                patch({
+                  externalZohar: { ...settings.externalZohar, model: e.target.value },
+                })
+              }
+            />
+          </div>
+        </Section>
+
+        <Section
           title="Yuki's 3D Avatar (.vrm)"
           hint="Load any VRoid / VRM 3D character file from your device. Yuki immediately steps into it with blinking and live audio lip sync."
         >

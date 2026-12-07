@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Send,
   Square,
+  Users,
 } from 'lucide-react';
 import type { LiveConnectionState } from '../live/liveSession';
 import type { VisionSource } from '../live/videoPipeline';
@@ -18,9 +19,11 @@ interface LiveDockProps {
   liveState: LiveConnectionState;
   visionSource: VisionSource;
   micOn: boolean;
+  aiDialogueActive: boolean;
   busy: boolean;
   onGoLive: () => void;
   onEndLive: () => void;
+  onToggleAiDialogue: () => void;
   onToggleCamera: () => void;
   onFlipCamera: () => void;
   onToggleScreen: () => void;
@@ -33,9 +36,11 @@ export default function LiveDock({
   liveState,
   visionSource,
   micOn,
+  aiDialogueActive,
   busy,
   onGoLive,
   onEndLive,
+  onToggleAiDialogue,
   onToggleCamera,
   onFlipCamera,
   onToggleScreen,
@@ -81,6 +86,20 @@ export default function LiveDock({
           )}
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleAiDialogue}
+              title={aiDialogueActive ? 'Stop Yuki & Zohar talking' : 'Have Yuki & Zohar talk to each other'}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                aiDialogueActive
+                  ? 'border-fuchsia-400/60 bg-fuchsia-500/25 text-fuchsia-100 shadow-lg shadow-fuchsia-500/20'
+                  : 'border-white/10 bg-white/5 text-slate-200 hover:border-sky-400/40 hover:bg-sky-500/15 hover:text-white'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>{aiDialogueActive ? 'Stop AI' : 'AI Talk'}</span>
+            </button>
+
             <button
               type="button"
               onClick={onToggleCamera}

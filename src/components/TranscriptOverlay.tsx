@@ -83,6 +83,10 @@ export default function TranscriptOverlay({
               <span className="mb-1 px-1 text-[10px] font-medium text-slate-400">
                 {isUser ? 'Me' : isZohar ? 'Zohar' : 'Yuki'} · {formatTime(msg.createdAt)}
                 {msg.live && <span className="ml-1 text-rose-300">· live</span>}
+                {msg.dialogue && <span className="ml-1 text-sky-300">· AI↔AI</span>}
+                {msg.provider && msg.provider !== 'offline' && (
+                  <span className="ml-1 font-mono text-[9px] text-slate-500">[{msg.provider}]</span>
+                )}
                 {msg.unprompted && <span className="ml-1 text-fuchsia-300">· spoke first</span>}
               </span>
               <div
