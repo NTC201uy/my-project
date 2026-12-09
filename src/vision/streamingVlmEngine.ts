@@ -1,20 +1,27 @@
-// True 1–8 FPS Real-Time StreamingVLM Engine
-// ------------------------------------------
+// True 1–8 FPS Real-Time ThinkStream + StreamingVLM Engine
+// --------------------------------------------------------
 // 1. Continuously samples Camera, Screen Share, OR Yuki's 3D First-Person Eye-Cam at up to 8 FPS
 //    into a rolling 24-frame temporal ring buffer.
 // 2. Computes real-time 64x36 optical frame-delta to detect motion bursts and scene cuts.
-// 3. Streams chronological multi-frame windows into a REAL Streaming VLM backend with
-//    token-by-token live output:
-//      a) Dedicated StreamingVLM / vLLM GPU WebSocket (gpu-vision-server/server.py)
-//      b) OpenAI-compatible Streaming VLM SSE (MIT StreamingVLM, vLLM Qwen2.5-VL/Qwen3-VL,
-//         OpenRouter, Groq Llama-4-Scout, Ollama, LM Studio) — direct or via /api/vlm-stream
+// 3. Integrates ECCV 2026 ThinkStream (Watch-Think-Speak + Reasoning-Compressed Streaming Memory):
+//      a) Native ThinkStream-3B GPU WebSocket (gpu-vision-server/server.py + ThinkStream repo)
+//         with CUDA Graph StreamingWindowInferenceEngine & automatic visual KV eviction
+//      b) OpenAI-compatible Streaming VLM SSE (ThinkStream HTTP / vLLM Qwen2.5-VL/Qwen3-VL /
+//         OpenRouter / Groq Llama-4-Scout / Ollama) — direct or via /api/vlm-stream
 //      c) Native Gemini Multimodal Token Streaming (generateContentStream / /api/vlm-stream)
 // 4. Also pipes live frames into Gemini Live bidirectional WebSocket when Live Voice is on.
 
 import { GoogleGenAI } from '@google/genai';
+import {
+  buildThinkStreamChunkPrompt,
+  parseThinkStreamOutput,
+  THINKSTREAM_SYSTEM_PROMPT,
+  type ThinkStreamPhase,
+} from '../../shared/thinkStreamProtocol';
 import { DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
 import { resolveApiUrl } from '../mcp/mcpOAuth';
 
+export type { ThinkStreamPhase };
 export type VisionSource = 'none' | 'camera' | 'screen' | 'yuki_eyes';
 export type VisualEventType = 'idle' | 'steady_motion' | 'motion_burst' | 'scene_cut';
 export type GpuVlmState = 'disconnected' | 'connecting' | 'streaming' | 'error';
@@ -24,6 +31,8 @@ export interface VlmStreamConfig {
   mode: VlmBackendMode;
   continuousStream: boolean;
   streamIntervalMs: number;
+  thinkStreamMode: boolean;
+  maxThinkTokens: number;
   geminiKey: string;
   geminiModel: string;
   openaiEndpoint: string;
@@ -51,6 +60,16 @@ export interface VisionTelemetry {
   isStreamingTokens: boolean;
   latencyMs: number;
   currentUnderstanding: string;
+  // ThinkStream Watch-Think-Speak & RCSM telemetry
+  thinkStreamActive: boolean;
+  thinkPhase: ThinkStreamPhase;
+  currentThought: string;
+  isSilent: boolean;
+  rcsmCount: number;
+  chunkIdx: number;
+  kvCacheTokens: number;
+  windowUsed: number;
+  windowMax: number;
 }
 
 export const INITIAL_VISION_TELEMETRY: VisionTelemetry = {
@@ -61,27 +80,47 @@ export const INITIAL_VISION_TELEMETRY: VisionTelemetry = {
   motionScore: 0,
   eventType: 'idle',
   gpuVlmState: 'disconnected',
-  gpuVlmDetail: 'Ready — supports Gemini Stream, OpenAI-compat VLM (vLLM/Qwen-VL/Groq/OpenRouter/Ollama), or GPU WS',
+  gpuVlmDetail: 'Ready — ThinkStream-3B GPU WS, Gemini Watch-Think-Speak, or OpenAI-compat VLM (vLLM/Qwen-VL/Groq/Ollama)',
   activeBackend: 'Standby',
   isStreamingTokens: false,
   latencyMs: 0,
   currentUnderstanding: 'Vision standby — turn on Camera, Screen Share, or Yuki Eyes',
+  thinkStreamActive: true,
+  thinkPhase: 'standby',
+  currentThought: '',
+  isSilent: false,
+  rcsmCount: 0,
+  chunkIdx: 0,
+  kvCacheTokens: 0,
+  windowUsed: 0,
+  windowMax: 20,
 };
 
 export const VLM_PRESETS = [
   {
+    id: 'thinkstream_gpu',
+    label: 'ThinkStream-3B (Native Repo GPU)',
+    mode: 'gpu_ws' as VlmBackendMode,
+    endpoint: 'http://127.0.0.1:8008/v1/chat/completions',
+    wsUrl: 'ws://127.0.0.1:8008/ws/stream',
+    model: 'CASIA-IVA-Lab/ThinkStream-3B',
+    hint: 'Runs the bundled ThinkStream repo (ECCV2026 Watch-Think-Speak + RCSM KV eviction) on your CUDA GPU.',
+  },
+  {
     id: 'gemini',
-    label: 'Gemini 2.5 Flash Stream',
+    label: 'Gemini 2.5 Flash · ThinkStream',
     mode: 'gemini_stream' as VlmBackendMode,
     endpoint: '',
+    wsUrl: '',
     model: 'gemini-2.5-flash',
-    hint: 'Uses your Gemini API key (or Vercel server key) with real-time token streaming.',
+    hint: 'Uses your Gemini API key (or Vercel server key) with ThinkStream Watch-Think-Speak token streaming.',
   },
   {
     id: 'groq',
     label: 'Groq Llama 4 Scout (Ultra-Fast)',
     mode: 'openai_stream' as VlmBackendMode,
     endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+    wsUrl: '',
     model: 'meta-llama/llama-4-scout-17b-16e-instruct',
     hint: 'Sub-second multimodal streaming VLM via Groq.',
   },
@@ -90,6 +129,7 @@ export const VLM_PRESETS = [
     label: 'OpenRouter Qwen2.5-VL 72B',
     mode: 'openai_stream' as VlmBackendMode,
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    wsUrl: '',
     model: 'qwen/qwen2.5-vl-72b-instruct',
     hint: 'Cloud Qwen2.5-VL streaming VLM via OpenRouter.',
   },
@@ -98,6 +138,7 @@ export const VLM_PRESETS = [
     label: 'Local vLLM / StreamingVLM (Qwen-VL)',
     mode: 'openai_stream' as VlmBackendMode,
     endpoint: 'http://127.0.0.1:8000/v1/chat/completions',
+    wsUrl: '',
     model: 'Qwen/Qwen2.5-VL-7B-Instruct',
     hint: 'Local or remote MIT StreamingVLM / vLLM OpenAI-compatible server.',
   },
@@ -106,6 +147,7 @@ export const VLM_PRESETS = [
     label: 'Local Ollama (Qwen2.5-VL)',
     mode: 'openai_stream' as VlmBackendMode,
     endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+    wsUrl: '',
     model: 'qwen2.5vl:7b',
     hint: 'Run `ollama run qwen2.5vl:7b` locally for private streaming vision.',
   },
@@ -136,11 +178,23 @@ export class StreamingVlmEngine {
   private streamAbort: AbortController | null = null;
   private streamBackoffUntil = 0;
   private recentTimeline: string[] = [];
+  // ThinkStream RCSM (Reasoning-Compressed Streaming Memory) state
+  private rcsmTraces: string[] = [];
+  private pendingThinkQuery: string | null = null;
+  private thinkPhase: ThinkStreamPhase = 'standby';
+  private currentThought = '';
+  private isSilent = false;
+  private chunkIdx = 0;
+  private kvCacheTokens = 0;
+  private windowUsed = 0;
+  private windowMax = 20;
 
   private vlmConfig: VlmStreamConfig = {
     mode: 'auto',
     continuousStream: true,
     streamIntervalMs: 3200,
+    thinkStreamMode: true,
+    maxThinkTokens: 24,
     geminiKey: '',
     geminiModel: DEFAULT_TEXT_MODEL,
     openaiEndpoint: '',
@@ -149,7 +203,7 @@ export class StreamingVlmEngine {
     backendUrl: '',
   };
 
-  // Dedicated GPU StreamingVLM / vLLM WebSocket link
+  // Dedicated GPU ThinkStream / StreamingVLM WebSocket link
   private vlmWs: WebSocket | null = null;
   private gpuVlmState: GpuVlmState = 'disconnected';
   private gpuVlmDetail = INITIAL_VISION_TELEMETRY.gpuVlmDetail;
@@ -164,7 +218,15 @@ export class StreamingVlmEngine {
   private onStreamObservation?: (
     sceneUnderstanding: string,
     frames: string[],
-    meta: { eventType: VisualEventType; source: VisionSource; latencyMs: number; backend: string },
+    meta: {
+      eventType: VisualEventType;
+      source: VisionSource;
+      latencyMs: number;
+      backend: string;
+      phase: ThinkStreamPhase;
+      thought: string;
+      isSilent: boolean;
+    },
   ) => void;
   private getSpatialContext?: () => string;
   private onStreamEnded?: () => void;
@@ -185,7 +247,15 @@ export class StreamingVlmEngine {
     onStreamObservation?: (
       sceneUnderstanding: string,
       frames: string[],
-      meta: { eventType: VisualEventType; source: VisionSource; latencyMs: number; backend: string },
+      meta: {
+        eventType: VisualEventType;
+        source: VisionSource;
+        latencyMs: number;
+        backend: string;
+        phase: ThinkStreamPhase;
+        thought: string;
+        isSilent: boolean;
+      },
     ) => void;
     getSpatialContext?: () => string;
     onStreamEnded?: () => void;
@@ -201,6 +271,51 @@ export class StreamingVlmEngine {
   updateStreamConfig(partial: Partial<VlmStreamConfig>): void {
     this.vlmConfig = { ...this.vlmConfig, ...partial };
     this.streamBackoffUntil = 0;
+    if (this.vlmWs?.readyState === WebSocket.OPEN) {
+      this.vlmWs.send(
+        JSON.stringify({
+          type: 'config',
+          fps: this.targetFps,
+          source: this.source,
+          thinkStreamMode: this.vlmConfig.thinkStreamMode,
+          maxThinkTokens: this.vlmConfig.maxThinkTokens,
+        }),
+      );
+    }
+  }
+
+  /** Injects a live mid-stream user query into ThinkStream (GPU WS or next Watch-Think-Speak chunk). */
+  sendThinkStreamQuery(text: string): void {
+    const cleaned = text.trim().slice(0, 400);
+    if (!cleaned) return;
+    if (this.vlmWs?.readyState === WebSocket.OPEN) {
+      this.vlmWs.send(JSON.stringify({ type: 'query', text: cleaned }));
+      return;
+    }
+    this.pendingThinkQuery = cleaned;
+    if (this.source !== 'none' && !this.streamInferBusy && this.ringBuffer.length >= 1) {
+      void this.runStreamingVlmPass('steady_motion');
+    }
+  }
+
+  /** Resets ThinkStream's Reasoning-Compressed Streaming Memory (RCSM) and GPU KV cache. */
+  resetThinkStreamMemory(): void {
+    this.rcsmTraces = [];
+    this.recentTimeline = [];
+    this.currentThought = '';
+    this.isSilent = false;
+    this.chunkIdx = 0;
+    this.kvCacheTokens = 0;
+    this.windowUsed = 0;
+    this.thinkPhase = this.source === 'none' ? 'standby' : 'watch';
+    if (this.vlmWs?.readyState === WebSocket.OPEN) {
+      this.vlmWs.send(JSON.stringify({ type: 'reset' }));
+    }
+    this.emitTelemetry(0, 'idle');
+  }
+
+  getRcsmTraces(): string[] {
+    return [...this.rcsmTraces];
   }
 
   setTargetFps(fps: number): void {
@@ -276,42 +391,115 @@ export class StreamingVlmEngine {
 
       ws.onopen = () => {
         this.gpuVlmState = 'streaming';
-        this.activeBackend = 'GPU StreamingVLM WS';
-        this.gpuVlmDetail = `Streaming live at ${this.targetFps} FPS over GPU WebSocket`;
-        ws.send(JSON.stringify({ type: 'config', fps: this.targetFps, source: this.source }));
+        this.activeBackend = 'ThinkStream GPU WS';
+        this.thinkPhase = this.source === 'none' ? 'standby' : 'watch';
+        this.gpuVlmDetail = `ThinkStream / GPU Vision live at ${this.targetFps} FPS over WebSocket`;
+        ws.send(
+          JSON.stringify({
+            type: 'config',
+            fps: this.targetFps,
+            source: this.source,
+            thinkStreamMode: this.vlmConfig.thinkStreamMode,
+            maxThinkTokens: this.vlmConfig.maxThinkTokens,
+          }),
+        );
         this.emitTelemetry(0, 'idle');
       };
 
       ws.onmessage = (evt) => {
         try {
           const data = JSON.parse(String(evt.data)) as {
-            type?: 'delta' | 'final' | 'error';
+            type?: 'status' | 'delta' | 'final' | 'error';
+            phase?: ThinkStreamPhase;
+            thought?: string;
+            response?: string;
+            isSilent?: boolean;
             sceneUnderstanding?: string;
             understanding?: string;
+            chunkIdx?: number;
+            rcsmCount?: number;
+            kvCacheTokens?: number;
+            windowUsed?: number;
+            windowMax?: number;
             latencyMs?: number;
             backend?: string;
           };
-          const scene = (data.sceneUnderstanding || data.understanding || '').trim();
-          if (data.type === 'delta' && scene) {
+
+          if (data.backend) this.activeBackend = data.backend;
+          if (typeof data.chunkIdx === 'number') this.chunkIdx = data.chunkIdx;
+          if (typeof data.kvCacheTokens === 'number') this.kvCacheTokens = data.kvCacheTokens;
+          if (typeof data.windowUsed === 'number') this.windowUsed = data.windowUsed;
+          if (typeof data.windowMax === 'number') this.windowMax = data.windowMax;
+
+          if (data.type === 'status') {
+            if (data.sceneUnderstanding) this.gpuVlmDetail = data.sceneUnderstanding;
+            if (data.phase) this.thinkPhase = data.phase;
+            if (typeof data.rcsmCount === 'number' && data.rcsmCount === 0) {
+              this.rcsmTraces = [];
+              this.currentThought = '';
+            }
+            this.emitTelemetry(0, 'idle');
+            return;
+          }
+
+          if (data.type === 'error') {
+            this.isStreamingTokens = false;
+            this.gpuVlmDetail = data.sceneUnderstanding || 'ThinkStream GPU error';
+            this.emitTelemetry(0, 'idle');
+            return;
+          }
+
+          const scene = (data.response || data.sceneUnderstanding || data.understanding || '').trim();
+          const thought = (data.thought || '').trim();
+
+          if (data.type === 'delta') {
             this.isStreamingTokens = true;
-            this.currentUnderstanding = scene;
+            if (data.phase) this.thinkPhase = data.phase;
+            if (thought) this.currentThought = thought;
+            if (scene) this.currentUnderstanding = scene;
             this.emitTelemetry(0.12, 'steady_motion');
             return;
           }
-          if (scene) {
-            this.isStreamingTokens = false;
-            this.latencyMs = data.latencyMs ?? this.latencyMs;
-            this.activeBackend = data.backend || 'GPU StreamingVLM WS';
-            this.currentUnderstanding = scene;
+
+          // Final ThinkStream Watch-Think-Speak chunk result
+          this.isStreamingTokens = false;
+          this.latencyMs = data.latencyMs ?? this.latencyMs;
+          this.isSilent = Boolean(data.isSilent);
+          this.thinkPhase = data.phase ?? (this.isSilent ? 'silent' : scene ? 'speak' : 'watch');
+
+          if (thought) {
+            this.currentThought = thought;
+            this.rcsmTraces = [...this.rcsmTraces, thought].slice(-20);
+          }
+
+          const displayLine = scene || (thought ? `[Silent] ${thought}` : this.currentUnderstanding);
+          if (displayLine) {
+            this.currentUnderstanding = displayLine;
+          }
+
+          if (scene && !this.isSilent) {
             this.recentTimeline = [...this.recentTimeline, scene].slice(-8);
             this.onStreamObservation?.(scene, this.getTemporalBurst(4), {
               eventType: 'steady_motion',
               source: this.source,
               latencyMs: this.latencyMs,
               backend: this.activeBackend,
+              phase: this.thinkPhase,
+              thought: this.currentThought,
+              isSilent: false,
             });
-            this.emitTelemetry(0.1, 'steady_motion');
+          } else if (thought) {
+            this.onStreamObservation?.(thought, this.getTemporalBurst(4), {
+              eventType: 'idle',
+              source: this.source,
+              latencyMs: this.latencyMs,
+              backend: this.activeBackend,
+              phase: this.thinkPhase,
+              thought: this.currentThought,
+              isSilent: true,
+            });
           }
+          this.emitTelemetry(this.isSilent ? 0.03 : 0.1, this.isSilent ? 'idle' : 'steady_motion');
         } catch {
           // ignore malformed frames
         }
@@ -387,10 +575,23 @@ export class StreamingVlmEngine {
     this.ringBuffer = [];
     this.prevLuma = null;
     this.recentTimeline = [];
+    this.rcsmTraces = [];
+    this.currentThought = '';
+    this.isSilent = false;
+    this.chunkIdx = 0;
+    this.thinkPhase = 'watch';
     this.streamBackoffUntil = 0;
     this.currentUnderstanding = `Streaming Yuki's 3D first-person eyes at ${this.targetFps} FPS…`;
     if (this.vlmWs?.readyState === WebSocket.OPEN) {
-      this.vlmWs.send(JSON.stringify({ type: 'config', fps: this.targetFps, source }));
+      this.vlmWs.send(
+        JSON.stringify({
+          type: 'config',
+          fps: this.targetFps,
+          source,
+          thinkStreamMode: this.vlmConfig.thinkStreamMode,
+          maxThinkTokens: this.vlmConfig.maxThinkTokens,
+        }),
+      );
     }
     this.restartCaptureLoop();
     this.emitTelemetry(0, 'idle');
@@ -402,6 +603,11 @@ export class StreamingVlmEngine {
     this.ringBuffer = [];
     this.prevLuma = null;
     this.recentTimeline = [];
+    this.rcsmTraces = [];
+    this.currentThought = '';
+    this.isSilent = false;
+    this.chunkIdx = 0;
+    this.thinkPhase = 'watch';
     this.streamBackoffUntil = 0;
 
     const video = document.createElement('video');
@@ -457,13 +663,18 @@ export class StreamingVlmEngine {
     if (frames.length === 0) return null;
 
     const cfg = this.vlmConfig;
+    const thinkMode = cfg.thinkStreamMode;
     const useOpenAi =
       (cfg.mode === 'openai_stream' || (cfg.mode === 'auto' && this.hasOpenAiVlm())) && this.hasOpenAiVlm();
     const hasGeminiKey = Boolean(cfg.geminiKey.trim());
+    const activeQuery = this.pendingThinkQuery ?? undefined;
+    this.pendingThinkQuery = null;
 
     this.streamInferBusy = true;
     this.lastStreamInferAt = performance.now();
     this.isStreamingTokens = true;
+    this.chunkIdx += 1;
+    this.thinkPhase = thinkMode ? 'think' : 'watch';
     this.streamAbort = new AbortController();
     const t0 = performance.now();
     const sourceLabel =
@@ -475,24 +686,35 @@ export class StreamingVlmEngine {
     const spatialCtx = this.getSpatialContext?.() || '';
 
     try {
-      let finalText = '';
-      let backendName = 'StreamingVLM';
+      let finalRawText = '';
+      let backendName = thinkMode ? 'ThinkStream' : 'StreamingVLM';
 
       // Path A: Direct browser Gemini Multimodal Token Streaming (zero server hop, ultra-low latency!)
       if (!useOpenAi && hasGeminiKey) {
         const model = cfg.geminiModel.trim() || DEFAULT_TEXT_MODEL;
-        backendName = `Gemini Stream (${model})`;
+        backendName = thinkMode ? `ThinkStream · Gemini (${model})` : `Gemini Stream (${model})`;
         this.activeBackend = backendName;
         const ai = new GoogleGenAI({ apiKey: cfg.geminiKey.trim() });
         const recent = this.recentTimeline.slice(-4).map((s) => `- ${s}`).join('\n') || '(stream just started)';
-        const prompt = [
-          `Continuous live video stream (${frames.length} ordered frames from ${this.targetFps} FPS buffer, source: ${sourceLabel}).`,
-          spatialCtx ? `Observer spatial context: ${spatialCtx}` : '',
-          `Recent timeline:\n${recent}`,
-          'In ONE crisp, grounded live sentence (<22 words), describe what is actively visible or changing right now across these frames. No preamble or markdown.',
-        ]
-          .filter(Boolean)
-          .join('\n');
+        const prompt = thinkMode
+          ? buildThinkStreamChunkPrompt({
+              framesCount: frames.length,
+              targetFps: this.targetFps,
+              sourceLabel,
+              rcsmTraces: this.rcsmTraces,
+              timeline: this.recentTimeline,
+              spatialContext: spatialCtx || undefined,
+              userQuery: activeQuery,
+              chunkIdx: this.chunkIdx,
+            })
+          : [
+              `Continuous live video stream (${frames.length} ordered frames from ${this.targetFps} FPS buffer, source: ${sourceLabel}).`,
+              spatialCtx ? `Observer spatial context: ${spatialCtx}` : '',
+              `Recent timeline:\n${recent}`,
+              'In ONE crisp, grounded live sentence (<22 words), describe what is actively visible or changing right now across these frames. No preamble or markdown.',
+            ]
+              .filter(Boolean)
+              .join('\n');
 
         const parts = [
           ...frames.map((data) => ({ inlineData: { mimeType: 'image/jpeg', data } })),
@@ -502,23 +724,32 @@ export class StreamingVlmEngine {
           model,
           contents: [{ role: 'user', parts }],
           config: {
-            systemInstruction:
-              'You are a real-time StreamingVLM vision cortex. Stream one vivid, factual live sentence describing motion, objects, or scene state.',
+            systemInstruction: thinkMode
+              ? THINKSTREAM_SYSTEM_PROMPT
+              : 'You are a real-time StreamingVLM vision cortex. Stream one vivid, factual live sentence describing motion, objects, or scene state.',
             temperature: 0.45,
-            maxOutputTokens: 90,
+            maxOutputTokens: thinkMode ? 130 : 90,
           },
         });
         for await (const chunk of stream) {
           if (this.streamAbort?.signal.aborted) break;
           const delta = chunk.text ?? '';
           if (delta) {
-            finalText += delta;
-            this.currentUnderstanding = finalText.trim();
+            finalRawText += delta;
+            if (thinkMode) {
+              const parsed = parseThinkStreamOutput(finalRawText);
+              this.thinkPhase = parsed.phase;
+              if (parsed.thought) this.currentThought = parsed.thought;
+              if (parsed.response) this.currentUnderstanding = parsed.response;
+              else if (parsed.thought) this.currentUnderstanding = parsed.thought;
+            } else {
+              this.currentUnderstanding = finalRawText.trim();
+            }
             this.emitTelemetry(0.15, eventType);
           }
         }
       } else {
-        // Path B: Real SSE Streaming via /api/vlm-stream (OpenAI-compat vLLM/StreamingVLM/Groq/OpenRouter/Ollama OR server Gemini!)
+        // Path B: Real SSE Streaming via /api/vlm-stream (OpenAI-compat ThinkStream/vLLM/Groq/OpenRouter/Ollama OR server Gemini!)
         const apiUrl = resolveApiUrl('/api/vlm-stream', cfg.backendUrl);
         let resp: Response | null = null;
         try {
@@ -533,6 +764,10 @@ export class StreamingVlmEngine {
               model: useOpenAi ? cfg.openaiModel.trim() : cfg.geminiModel.trim() || undefined,
               frames,
               timeline: this.recentTimeline.slice(-5),
+              rcsmTraces: this.rcsmTraces.slice(-6),
+              thinkStreamMode: thinkMode,
+              userQuery: activeQuery,
+              chunkIdx: this.chunkIdx,
               sourceLabel,
               yukiContext: spatialCtx || undefined,
             }),
@@ -541,12 +776,24 @@ export class StreamingVlmEngine {
           resp = null;
         }
 
-        // Direct fallback for OpenAI-compatible CORS-enabled endpoints (e.g. Groq / OpenRouter / local Ollama) on static hosts
+        // Direct fallback for OpenAI-compatible CORS-enabled endpoints (e.g. ThinkStream local HTTP / Groq / OpenRouter / Ollama)
         if ((!resp || !resp.ok || !(resp.headers.get('content-type') ?? '').includes('text/event-stream')) && useOpenAi) {
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (cfg.openaiApiKey.trim() && cfg.openaiApiKey.trim() !== 'EMPTY') {
             headers.Authorization = `Bearer ${cfg.openaiApiKey.trim()}`;
           }
+          const directPrompt = thinkMode
+            ? buildThinkStreamChunkPrompt({
+                framesCount: frames.length,
+                targetFps: this.targetFps,
+                sourceLabel,
+                rcsmTraces: this.rcsmTraces,
+                timeline: this.recentTimeline,
+                spatialContext: spatialCtx || undefined,
+                userQuery: activeQuery,
+                chunkIdx: this.chunkIdx,
+              })
+            : `Continuous live feed (${frames.length} ordered frames, source: ${sourceLabel}). ${spatialCtx} Describe what is actively visible or changing right now in one crisp sentence (<22 words).`;
           const direct = await fetch(cfg.openaiEndpoint.trim(), {
             method: 'POST',
             headers,
@@ -555,20 +802,19 @@ export class StreamingVlmEngine {
               model: cfg.openaiModel.trim() || 'Qwen/Qwen2.5-VL-7B-Instruct',
               stream: true,
               temperature: 0.45,
-              max_tokens: 90,
+              max_tokens: thinkMode ? 130 : 90,
               messages: [
                 {
                   role: 'system',
-                  content: 'You are a real-time StreamingVLM perception cortex. Output one crisp live sentence (<22 words).',
+                  content: thinkMode
+                    ? THINKSTREAM_SYSTEM_PROMPT
+                    : 'You are a real-time StreamingVLM perception cortex. Output one crisp live sentence (<22 words).',
                 },
                 {
                   role: 'user',
                   content: [
                     ...frames.map((b64) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } })),
-                    {
-                      type: 'text',
-                      text: `Continuous live feed (${frames.length} ordered frames, source: ${sourceLabel}). ${spatialCtx} Describe what is actively visible or changing right now in one crisp sentence (<22 words).`,
-                    },
+                    { type: 'text', text: directPrompt },
                   ],
                 },
               ],
@@ -577,7 +823,9 @@ export class StreamingVlmEngine {
           if (!direct.ok || !direct.body) {
             throw new Error(`Streaming VLM HTTP ${direct.status}`);
           }
-          backendName = `StreamingVLM (${cfg.openaiModel.trim() || 'VLM'})`;
+          backendName = thinkMode
+            ? `ThinkStream (${cfg.openaiModel.trim() || 'VLM'})`
+            : `StreamingVLM (${cfg.openaiModel.trim() || 'VLM'})`;
           this.activeBackend = backendName;
           const reader = direct.body.getReader();
           const decoder = new TextDecoder();
@@ -599,8 +847,16 @@ export class StreamingVlmEngine {
                 };
                 const d = p.choices?.[0]?.delta?.content ?? '';
                 if (d) {
-                  finalText += d;
-                  this.currentUnderstanding = finalText.trim();
+                  finalRawText += d;
+                  if (thinkMode) {
+                    const parsed = parseThinkStreamOutput(finalRawText);
+                    this.thinkPhase = parsed.phase;
+                    if (parsed.thought) this.currentThought = parsed.thought;
+                    if (parsed.response) this.currentUnderstanding = parsed.response;
+                    else if (parsed.thought) this.currentUnderstanding = parsed.thought;
+                  } else {
+                    this.currentUnderstanding = finalRawText.trim();
+                  }
                   this.emitTelemetry(0.15, eventType);
                 }
               } catch {
@@ -627,18 +883,30 @@ export class StreamingVlmEngine {
                 const ev = JSON.parse(payload) as {
                   type?: 'delta' | 'done' | 'error';
                   full?: string;
+                  phase?: ThinkStreamPhase;
+                  thought?: string;
+                  response?: string;
+                  isSilent?: boolean;
+                  summary?: string;
                   backend?: string;
                   error?: string;
                 };
                 if (ev.type === 'error') {
                   throw new Error(ev.error || 'Streaming VLM error');
                 }
-                if (ev.type === 'delta' && ev.full) {
-                  finalText = ev.full;
-                  this.currentUnderstanding = finalText.trim();
+                if (ev.type === 'delta') {
+                  if (ev.full) finalRawText = ev.full;
+                  if (thinkMode) {
+                    if (ev.phase) this.thinkPhase = ev.phase;
+                    if (ev.thought) this.currentThought = ev.thought;
+                    if (ev.response) this.currentUnderstanding = ev.response;
+                    else if (ev.summary) this.currentUnderstanding = ev.summary;
+                  } else if (ev.full) {
+                    this.currentUnderstanding = ev.full.trim();
+                  }
                   this.emitTelemetry(0.15, eventType);
                 } else if (ev.type === 'done') {
-                  if (ev.full) finalText = ev.full;
+                  if (ev.full) finalRawText = ev.full;
                   if (ev.backend) backendName = ev.backend;
                 }
               } catch (inner) {
@@ -651,16 +919,56 @@ export class StreamingVlmEngine {
         } else {
           // No streaming key/endpoint available yet — back off gently for 20s and show clear status
           this.activeBackend = 'Needs VLM Key';
+          this.thinkPhase = 'watch';
           this.streamBackoffUntil = performance.now() + 20_000;
           this.currentUnderstanding =
-            'Buffer live — add Gemini API key or Streaming VLM endpoint (Groq/OpenRouter/vLLM/Ollama) in Settings → 8 FPS VLM';
+            'Buffer live — connect ThinkStream GPU WS or add Gemini / VLM key in Settings → 8 FPS VLM';
           return null;
         }
       }
 
-      const cleaned = finalText.trim().replace(/^["']|["']$/g, '').slice(0, 240);
       this.latencyMs = Math.round(performance.now() - t0);
       this.activeBackend = backendName;
+
+      if (thinkMode) {
+        const parsed = parseThinkStreamOutput(finalRawText);
+        this.thinkPhase = parsed.phase;
+        this.isSilent = parsed.isSilent;
+        if (parsed.thought) {
+          this.currentThought = parsed.thought;
+          this.rcsmTraces = [...this.rcsmTraces, parsed.thought].slice(-20);
+        }
+        const cleaned = parsed.response || parsed.summary;
+        if (parsed.response && !parsed.isSilent) {
+          this.currentUnderstanding = parsed.response.slice(0, 240);
+          this.recentTimeline = [...this.recentTimeline, this.currentUnderstanding].slice(-8);
+          this.onStreamObservation?.(this.currentUnderstanding, frames, {
+            eventType,
+            source: this.source,
+            latencyMs: this.latencyMs,
+            backend: backendName,
+            phase: parsed.phase,
+            thought: this.currentThought,
+            isSilent: false,
+          });
+        } else if (parsed.thought) {
+          this.currentUnderstanding = parsed.isSilent ? `[Silent] ${parsed.thought}` : parsed.thought;
+          this.onStreamObservation?.(parsed.thought, frames, {
+            eventType,
+            source: this.source,
+            latencyMs: this.latencyMs,
+            backend: backendName,
+            phase: parsed.phase,
+            thought: this.currentThought,
+            isSilent: parsed.isSilent,
+          });
+        }
+        return cleaned || null;
+      }
+
+      const cleaned = finalRawText.trim().replace(/^["']|["']$/g, '').slice(0, 240);
+      this.thinkPhase = cleaned ? 'speak' : 'watch';
+      this.isSilent = false;
       if (cleaned) {
         this.currentUnderstanding = cleaned;
         this.recentTimeline = [...this.recentTimeline, cleaned].slice(-8);
@@ -669,6 +977,9 @@ export class StreamingVlmEngine {
           source: this.source,
           latencyMs: this.latencyMs,
           backend: backendName,
+          phase: 'speak',
+          thought: '',
+          isSilent: false,
         });
       }
       return cleaned || null;
@@ -830,6 +1141,15 @@ export class StreamingVlmEngine {
       isStreamingTokens: this.isStreamingTokens,
       latencyMs: this.latencyMs,
       currentUnderstanding: this.currentUnderstanding,
+      thinkStreamActive: this.vlmConfig.thinkStreamMode || this.gpuVlmState === 'streaming',
+      thinkPhase: this.source === 'none' ? 'standby' : this.thinkPhase,
+      currentThought: this.currentThought,
+      isSilent: this.isSilent,
+      rcsmCount: this.rcsmTraces.length,
+      chunkIdx: this.chunkIdx,
+      kvCacheTokens: this.kvCacheTokens,
+      windowUsed: this.windowUsed,
+      windowMax: this.windowMax,
     });
   }
 
@@ -855,6 +1175,9 @@ export class StreamingVlmEngine {
     this.source = 'none';
     this.actualFps = 0;
     this.activeBackend = 'Standby';
+    this.thinkPhase = 'standby';
+    this.currentThought = '';
+    this.isSilent = false;
     this.currentUnderstanding = INITIAL_VISION_TELEMETRY.currentUnderstanding;
     this.emitTelemetry(0, 'idle');
   }
