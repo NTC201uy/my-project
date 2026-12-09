@@ -176,6 +176,11 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     const playerMoving = playable && Math.hypot(gameInput.x, gameInput.y) > 0.06;
     if (playerMoving) {
       avatarAutonomy.route = [];
+      avatarAutonomy.autonomousInput.until = 0;
+      avatarAutonomy.autonomousInput.forward = 0;
+      avatarAutonomy.autonomousInput.strafe = 0;
+      avatarAutonomy.autonomousInput.turn = 0;
+      avatarAutonomy.autonomousInput.jumpQueued = false;
       avatarAutonomy.lastHumanControlAt = nowMs;
       avatarAutonomy.currentIntent = 'manual control';
       if (avatarAutonomy.activeEmote === 'sit' || avatarAutonomy.activeEmote === 'work') {
@@ -183,13 +188,19 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       }
     }
 
-    // Autonomous Free-Will Exploration & Curiosity Brain (runs organically when human isn't steering!)
+    const autonomousSteerActive =
+      freeWill && !playerMoving && !selected && avatarAutonomy.autonomousInput.until > nowMs;
+
+    // Autonomous Free-Will Exploration & Curiosity Brain (runs organically when human & ThinkStream aren't steering!)
     const humanCooldownDone = nowMs - avatarAutonomy.lastHumanControlAt > 10_000;
+    const thinkMotorIdle = nowMs - avatarAutonomy.lastThinkMotorAt > 12_000;
     if (
       freeWill &&
       !playerMoving &&
       !selected &&
       humanCooldownDone &&
+      thinkMotorIdle &&
+      !autonomousSteerActive &&
       avatarAutonomy.route.length === 0 &&
       nowMs >= avatarAutonomy.nextWanderAt
     ) {
@@ -256,7 +267,48 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       gameInput.jumpQueued = false;
     }
 
-    if (!playerMoving && !selected && avatarAutonomy.route.length > 0) {
+    // Direct ThinkStream WASD / ego-centric steering impulse execution
+    if (autonomousSteerActive) {
+      const ai = avatarAutonomy.autonomousInput;
+      if (Math.abs(ai.turn) > 0.02) {
+        root.rotation.y += ai.turn * 1.9 * dt;
+      }
+      const mag = Math.min(1, Math.hypot(ai.strafe, ai.forward));
+      if (mag > 0.04) {
+        const yaw = root.rotation.y;
+        const fwdX = Math.sin(yaw);
+        const fwdZ = Math.cos(yaw);
+        // Right vector in Three.js Y-up space when forward is (+sin(yaw), +cos(yaw))
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+        dir.current
+          .set(rightX * ai.strafe + fwdX * ai.forward, 0, rightZ * ai.strafe + fwdZ * ai.forward)
+          .normalize();
+        curSpd = (ai.sprint ? 5.2 : 3.05) * mag;
+        const res = resolveCollisions(
+          root.position.x + dir.current.x * curSpd * dt,
+          root.position.z + dir.current.z * curSpd * dt,
+          root.position.y,
+        );
+        if (getFloorHeight(res.x, res.z) !== null) {
+          root.position.x = res.x;
+          root.position.z = res.z;
+        } else {
+          // Hit deck edge — gently turn inward instead of stalling against the boundary
+          root.rotation.y += 1.6 * dt;
+        }
+        // Smoothly align facing when moving forward/diagonally (preserve yaw when backing up)
+        if (ai.forward >= -0.25 && Math.abs(ai.turn) < 0.05) {
+          const ty = Math.atan2(dir.current.x, dir.current.z);
+          root.rotation.y += wrapAngle(ty - root.rotation.y) * Math.min(1, dt * 6.5);
+        }
+      }
+      if (ai.jumpQueued && airY.current <= 0.005) {
+        velY.current = 5.4;
+        spatialAudio.playFootstep(root.position.x, root.position.z);
+      }
+      ai.jumpQueued = false;
+    } else if (!playerMoving && !selected && avatarAutonomy.route.length > 0) {
       const pt = avatarAutonomy.route[0];
       const dx = pt.x - root.position.x;
       const dz = pt.z - root.position.z;

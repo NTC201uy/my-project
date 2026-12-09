@@ -47,6 +47,19 @@ export const WAYPOINTS: Record<
   prism: { pos: [0.1, 0, 3.1], arriveEmote: 'excited', label: 'Solar Prism' },
 };
 
+export interface AutonomousSteerInput {
+  /** Ego-centric forward/back (-1 = S, +1 = W). */
+  forward: number;
+  /** Ego-centric strafe (-1 = A/left, +1 = D/right). */
+  strafe: number;
+  /** Body yaw angular steering (-1 = turn right, +1 = turn left). */
+  turn: number;
+  sprint: boolean;
+  jumpQueued: boolean;
+  /** performance.now() timestamp when this steering impulse ends. */
+  until: number;
+}
+
 export const avatarAutonomy = {
   freeWill: true,
   currentIntent: 'exploring',
@@ -61,6 +74,17 @@ export const avatarAutonomy = {
   lookUntil: 0,
   lastHumanControlAt: 0,
   nextWanderAt: 0,
+  // Direct ThinkStream -> Yuki character controller steering state
+  autonomousInput: {
+    forward: 0,
+    strafe: 0,
+    turn: 0,
+    sprint: false,
+    jumpQueued: false,
+    until: 0,
+  } as AutonomousSteerInput,
+  lastThinkMotorAt: 0,
+  lastThinkAction: '',
 };
 
 export interface PhysicsArtifact {
@@ -168,6 +192,115 @@ function buildRouteToPoint(dest: THREE.Vector3, isTerraceDest: boolean): THREE.V
 export function commandAvatarLookAt(target: LookTarget, durationSec = 9): void {
   avatarAutonomy.lookTarget = target;
   avatarAutonomy.lookUntil = target === 'auto' ? 0 : performance.now() + durationSec * 1000;
+}
+
+/**
+ * Dispatches direct ego-centric WASD / turn / jump steering inputs straight into Yuki's
+ * 3D character controller (e.g. driven by ThinkStream's `<think>` reasoning loop).
+ */
+export function commandAvatarSteer(opts: {
+  forward?: number;
+  strafe?: number;
+  turn?: number;
+  sprint?: boolean;
+  jump?: boolean;
+  durationSec?: number;
+  intent?: string;
+}): void {
+  const now = performance.now();
+  const durationMs = THREE.MathUtils.clamp((opts.durationSec ?? 1.5) * 1000, 250, 5000);
+  avatarAutonomy.route = [];
+  avatarAutonomy.finalYaw = null;
+  avatarAutonomy.activeEmote = 'idle';
+  avatarAutonomy.autonomousInput.forward = THREE.MathUtils.clamp(opts.forward ?? 0, -1, 1);
+  avatarAutonomy.autonomousInput.strafe = THREE.MathUtils.clamp(opts.strafe ?? 0, -1, 1);
+  avatarAutonomy.autonomousInput.turn = THREE.MathUtils.clamp(opts.turn ?? 0, -1.8, 1.8);
+  avatarAutonomy.autonomousInput.sprint = Boolean(opts.sprint);
+  if (opts.jump) avatarAutonomy.autonomousInput.jumpQueued = true;
+  avatarAutonomy.autonomousInput.until = now + durationMs;
+  avatarAutonomy.lastThinkMotorAt = now;
+  avatarAutonomy.nextWanderAt = Math.max(avatarAutonomy.nextWanderAt, now + 9500);
+  if (opts.intent) {
+    avatarAutonomy.currentIntent = opts.intent;
+    avatarAutonomy.lastThinkAction = opts.intent;
+  }
+}
+
+/**
+ * Dispatches a 3D navigation displacement vector (dx, dz) — either world-space or
+ * relative to Yuki's current heading — clamped safely onto walkable sanctuary floor.
+ */
+export function commandAvatarMoveVector(
+  dx: number,
+  dz: number,
+  opts?: {
+    relativeToHeading?: boolean;
+    arriveEmote?: AvatarEmote;
+    lookTarget?: LookTarget;
+    intent?: string;
+  },
+): { targetX: number; targetZ: number } | null {
+  const now = performance.now();
+  let worldDx = dx;
+  let worldDz = dz;
+  if (opts?.relativeToHeading) {
+    const yaw = liveCoords.yukiYaw;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+    // dx = strafe (+right / -left), dz = forward (+ahead / -back)
+    worldDx = rightX * dx + fwdX * dz;
+    worldDz = rightZ * dx + fwdZ * dz;
+  }
+
+  let targetX = liveCoords.yukiPos.x + worldDx;
+  let targetZ = liveCoords.yukiPos.z + worldDz;
+
+  // Keep target safely within the main deck or terrace bounds
+  const r = Math.hypot(targetX, targetZ);
+  if (r > 8.2 && liveCoords.yukiPos.y < 1.2) {
+    const scale = 8.2 / r;
+    targetX *= scale;
+    targetZ *= scale;
+  }
+  const resolved = resolveCollisions(targetX, targetZ, liveCoords.yukiPos.y, 0.45);
+  targetX = resolved.x;
+  targetZ = resolved.z;
+
+  const floorY = getFloorHeight(targetX, targetZ);
+  if (floorY === null) return null;
+
+  avatarAutonomy.autonomousInput.until = 0;
+  avatarAutonomy.activeEmote = 'idle';
+  avatarAutonomy.grabOnArrive = false;
+  avatarAutonomy.targetArtifactId = null;
+  avatarAutonomy.arriveEmote = opts?.arriveEmote ?? 'look_around';
+  avatarAutonomy.finalYaw = null;
+  avatarAutonomy.lastThinkMotorAt = now;
+  avatarAutonomy.nextWanderAt = Math.max(avatarAutonomy.nextWanderAt, now + 9500);
+  if (opts?.lookTarget) commandAvatarLookAt(opts.lookTarget, 8);
+  if (opts?.intent) {
+    avatarAutonomy.currentIntent = opts.intent;
+    avatarAutonomy.lastThinkAction = opts.intent;
+  }
+  avatarAutonomy.route = buildRouteToPoint(new THREE.Vector3(targetX, floorY, targetZ), floorY > 1.2);
+  return { targetX, targetZ };
+}
+
+/** Immediately halts Yuki's active autonomous route and WASD steering impulse. */
+export function commandAvatarStop(intent = 'observing calmly'): void {
+  const now = performance.now();
+  avatarAutonomy.route = [];
+  avatarAutonomy.autonomousInput.forward = 0;
+  avatarAutonomy.autonomousInput.strafe = 0;
+  avatarAutonomy.autonomousInput.turn = 0;
+  avatarAutonomy.autonomousInput.sprint = false;
+  avatarAutonomy.autonomousInput.jumpQueued = false;
+  avatarAutonomy.autonomousInput.until = 0;
+  avatarAutonomy.lastThinkMotorAt = now;
+  avatarAutonomy.currentIntent = intent;
+  avatarAutonomy.lastThinkAction = intent;
 }
 
 export function commandAvatarWander(): void {
@@ -351,6 +484,13 @@ export function resetWorldCoords(): void {
   liveCoords.yukiHeadYaw = 0;
   liveCoords.yukiHeadPitch = 0;
   avatarAutonomy.route = [];
+  avatarAutonomy.autonomousInput.forward = 0;
+  avatarAutonomy.autonomousInput.strafe = 0;
+  avatarAutonomy.autonomousInput.turn = 0;
+  avatarAutonomy.autonomousInput.sprint = false;
+  avatarAutonomy.autonomousInput.jumpQueued = false;
+  avatarAutonomy.autonomousInput.until = 0;
+  avatarAutonomy.lastThinkAction = '';
   avatarAutonomy.activeEmote = 'idle';
   avatarAutonomy.currentIntent = 'ready';
   avatarAutonomy.lookTarget = 'auto';
