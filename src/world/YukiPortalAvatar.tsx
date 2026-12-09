@@ -192,8 +192,10 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       freeWill && !playerMoving && !selected && avatarAutonomy.autonomousInput.until > nowMs;
 
     // Autonomous Free-Will Exploration & Curiosity Brain (runs organically when human & ThinkStream aren't steering!)
-    const humanCooldownDone = nowMs - avatarAutonomy.lastHumanControlAt > 10_000;
-    const thinkMotorIdle = nowMs - avatarAutonomy.lastThinkMotorAt > 12_000;
+    const humanCooldownDone =
+      avatarAutonomy.lastHumanControlAt === 0 || nowMs - avatarAutonomy.lastHumanControlAt > 10_000;
+    const thinkMotorIdle =
+      avatarAutonomy.lastThinkMotorAt === 0 || nowMs - avatarAutonomy.lastThinkMotorAt > 12_000;
     if (
       freeWill &&
       !playerMoving &&

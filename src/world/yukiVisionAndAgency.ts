@@ -313,7 +313,7 @@ export function executeThinkStreamYukiAgency(input: ThinkStreamMotorInput): Thin
 
   const now = performance.now();
   // Never fight the human player while they are actively steering Yuki via WASD/joystick
-  if (now - avatarAutonomy.lastHumanControlAt < 5000) return noop;
+  if (avatarAutonomy.lastHumanControlAt > 0 && now - avatarAutonomy.lastHumanControlAt < 5000) return noop;
 
   const thought = (input.thought || '').trim();
   const response = (input.response || '').trim();
