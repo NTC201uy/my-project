@@ -115,6 +115,9 @@ export function buildThinkStreamChunkPrompt(opts: {
   return [
     `Live ThinkStream video chunk #${opts.chunkIdx ?? 1} (${opts.framesCount} ordered frames${opts.targetFps ? ` @ ${opts.targetFps} FPS` : ''}, source: ${opts.sourceLabel}).`,
     opts.spatialContext ? `Observer spatial context: ${opts.spatialContext}` : '',
+    opts.spatialContext
+      ? 'Embodied agency active: in <think>, if you want Yuki to move or orient in 3D space based on what you see, naturally state the movement intent (e.g. "turn left", "step forward", "approach the Quantum Orb", "walk to the workstation", "climb to the terrace", "step back", "wave at user", or "stay still").'
+      : '',
     `RCSM Compressed Reasoning Memory (older visual frames evicted, thoughts retained):\n${rcsmBlock}`,
     `Recent spoken observations:\n${spokenBlock}`,
     opts.userQuery ? `ACTIVE USER QUERY (must answer in <response>): ${opts.userQuery}` : '',
