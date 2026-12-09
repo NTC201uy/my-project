@@ -64,6 +64,8 @@ export interface AnimateSettings {
   vlmBackendMode: VlmBackendMode;
   vlmContinuousStream: boolean;
   vlmStreamIntervalMs: number;
+  thinkStreamMode: boolean;
+  thinkStreamMaxTokens: number;
   vlmEndpointUrl: string;
   vlmApiKey: string;
   vlmModel: string;
@@ -96,9 +98,11 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   vlmBackendMode: 'auto',
   vlmContinuousStream: true,
   vlmStreamIntervalMs: 3200,
+  thinkStreamMode: true,
+  thinkStreamMaxTokens: 24,
   vlmEndpointUrl: '',
   vlmApiKey: '',
-  vlmModel: 'Qwen/Qwen2.5-VL-7B-Instruct',
+  vlmModel: 'CASIA-IVA-Lab/ThinkStream-3B',
   gpuVlmUrl: '',
   yukiMcpUrl: YUKI_DEFAULT_MCP_URL,
   yukiMcpToken: '',
@@ -249,6 +253,8 @@ export function useAnimateCore() {
       mode: settings.vlmBackendMode,
       continuousStream: settings.vlmContinuousStream,
       streamIntervalMs: settings.vlmStreamIntervalMs,
+      thinkStreamMode: settings.thinkStreamMode,
+      maxThinkTokens: settings.thinkStreamMaxTokens,
       geminiKey: settings.geminiKey,
       geminiModel: settings.textModel,
       openaiEndpoint: settings.vlmEndpointUrl,
@@ -529,25 +535,29 @@ export function useAnimateCore() {
           ? describeYukiSpatialSight(settingsRef.current.weather, visionRef.current)
           : '',
       onStreamObservation: (scene, _frames, meta) => {
-        setStreamTimeline((prev) => {
-          if (prev[prev.length - 1] === scene) return prev;
-          return [...prev, scene].slice(-12);
-        });
-        // Autonomous Yuki Sight Loop: periodically feed live StreamingVLM sight directly into Yuki
-        // so she can genuinely SEE what's happening and move/react on her own!
+        if (!meta.isSilent) {
+          setStreamTimeline((prev) => {
+            if (prev[prev.length - 1] === scene) return prev;
+            return [...prev, scene].slice(-12);
+          });
+        }
+        // Autonomous Yuki Sight Loop: periodically feed live ThinkStream / StreamingVLM sight into Yuki
+        // Respect ThinkStream's <silent> signal so Yuki stays naturally calm when nothing changed!
         const now = Date.now();
         if (
+          !meta.isSilent &&
           yukiRef.current.connected &&
           settingsRef.current.yukiSightLoop &&
           !busyRef.current &&
           !twoAiRef.current &&
           now - lastYukiAutoSightRef.current >= 22_000 &&
-          (meta.eventType === 'scene_cut' || meta.eventType === 'motion_burst' || meta.source === 'yuki_eyes')
+          (meta.eventType === 'scene_cut' || meta.eventType === 'motion_burst' || meta.source === 'yuki_eyes' || meta.phase === 'speak')
         ) {
           lastYukiAutoSightRef.current = now;
           busyRef.current = true;
+          const thoughtHint = meta.thought ? ` (ThinkStream reasoning: "${meta.thought}")` : '';
           void askYukiViaMcp(
-            `[Autonomous Live Sight Update (${meta.backend})]: You just saw: "${scene}". React naturally in 1–2 short sentences to what you see and feel free to move/look/explore on your own!`,
+            `[Autonomous Live Sight Update (${meta.backend})]: You just saw: "${scene}"${thoughtHint}. React naturally in 1–2 short sentences to what you see and feel free to move/look/explore on your own!`,
           )
             .catch(() => undefined)
             .finally(() => {
@@ -686,6 +696,9 @@ export function useAnimateCore() {
 
       try {
         const frames = vlmRef.current?.getTemporalBurst(4);
+        if (vlmRef.current && vlmRef.current.getSource() !== 'none' && settingsRef.current.thinkStreamMode) {
+          vlmRef.current.sendThinkStreamQuery(text);
+        }
         // Semantic Vector RAG retrieval: fetch the most relevant long-term memories by cosine similarity!
         const ragHits = await semanticMemory.search(text, 6, settingsRef.current.geminiKey);
         setLastRagHits(ragHits);
@@ -1183,6 +1196,11 @@ export function useAnimateCore() {
     vlmRef.current?.disconnectGpuVlm();
   }, []);
 
+  const resetThinkStreamMemory = useCallback(() => {
+    vlmRef.current?.resetThinkStreamMemory();
+    setStreamTimeline([]);
+  }, []);
+
   const connectUe5 = useCallback((url?: string) => {
     ue5Ref.current?.connect(url ?? settingsRef.current.ue5SignallingUrl);
   }, []);
@@ -1305,6 +1323,7 @@ export function useAnimateCore() {
     disconnectYukiMcp,
     connectGpuVlm,
     disconnectGpuVlm,
+    resetThinkStreamMemory,
     connectUe5,
     disconnectUe5,
     toggleSpatialAudio,

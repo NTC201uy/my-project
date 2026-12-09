@@ -94,11 +94,12 @@ export function describeYukiSpatialSight(weather: WeatherTheme, vision: VisionTe
   if (vision.source !== 'none' && vision.currentUnderstanding) {
     const srcName =
       vision.source === 'yuki_eyes'
-        ? 'Your 3D First-Person Eye-Cam (StreamingVLM)'
+        ? 'Your 3D First-Person Eye-Cam (ThinkStream)'
         : vision.source === 'screen'
-          ? "User's Live Screen Share (StreamingVLM)"
-          : "User's Live Camera (StreamingVLM)";
-    parts.push(`${srcName}: "${vision.currentUnderstanding}"`);
+          ? "User's Live Screen Share (ThinkStream)"
+          : "User's Live Camera (ThinkStream)";
+    const thinkNote = vision.currentThought ? ` [RCSM thought: "${vision.currentThought}"]` : '';
+    parts.push(`${srcName}: "${vision.currentUnderstanding}"${thinkNote}`);
   }
 
   return parts.join(' ');

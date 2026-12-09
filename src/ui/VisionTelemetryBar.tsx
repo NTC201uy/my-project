@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Activity, Eye, Sparkles } from 'lucide-react';
+import { Activity, BrainCircuit, Eye, RotateCcw, Sparkles } from 'lucide-react';
 import type { VisionTelemetry } from '../vision/streamingVlmEngine';
 
 export default function VisionTelemetryBar({
@@ -9,6 +9,7 @@ export default function VisionTelemetryBar({
   yukiConnected,
   onReactNow,
   onYukiLookNow,
+  onResetThinkStream,
   busy,
 }: {
   vision: VisionTelemetry;
@@ -17,6 +18,7 @@ export default function VisionTelemetryBar({
   yukiConnected: boolean;
   onReactNow: () => void;
   onYukiLookNow: () => void;
+  onResetThinkStream?: () => void;
   busy: boolean;
 }) {
   const pipRef = useRef<HTMLCanvasElement | null>(null);
@@ -55,6 +57,15 @@ export default function VisionTelemetryBar({
         ? 'SCREEN'
         : 'CAM';
 
+  const phaseMeta =
+    vision.thinkPhase === 'think'
+      ? { label: 'THINK', cls: 'bg-fuchsia-500/25 text-fuchsia-200 ring-1 ring-fuchsia-400/45' }
+      : vision.thinkPhase === 'speak'
+        ? { label: 'SPEAK', cls: 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/45' }
+        : vision.thinkPhase === 'silent'
+          ? { label: 'SILENT', cls: 'bg-slate-500/25 text-slate-300 ring-1 ring-white/15' }
+          : { label: 'WATCH', cls: 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35' };
+
   return (
     <>
       {vision.source !== 'none' && (
@@ -62,12 +73,18 @@ export default function VisionTelemetryBar({
           <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px]">
             <Activity className={`h-3.5 w-3.5 ${vision.isStreamingTokens ? 'animate-pulse text-emerald-300' : eventCol}`} />
             <span className="rounded bg-white/10 px-1.5 py-0.5 font-semibold text-emerald-200">{sourceTag}</span>
+            {vision.thinkStreamActive && (
+              <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${phaseMeta.cls}`}>
+                <BrainCircuit className="h-2.5 w-2.5" />
+                {phaseMeta.label}
+              </span>
+            )}
             <span className="font-semibold text-sky-200">{vision.actualFps} FPS</span>
             {vision.latencyMs > 0 && <span className="hidden text-slate-400 sm:inline">{vision.latencyMs}ms</span>}
           </div>
 
           {/* Live Optical Motion Delta Meter */}
-          <div className="hidden h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-white/10 sm:block">
+          <div className="hidden h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-white/10 sm:block">
             <div
               className={`h-full transition-all duration-150 ${
                 vision.eventType === 'scene_cut' ? 'bg-rose-400' : 'bg-sky-400'
@@ -81,10 +98,27 @@ export default function VisionTelemetryBar({
               {vision.isStreamingTokens && <span className="mr-1 inline-block h-1.5 w-1.5 animate-ping rounded-full bg-emerald-400" />}
               {vision.currentUnderstanding}
             </p>
+            {vision.thinkStreamActive && vision.currentThought && (
+              <p className="truncate text-[10px] text-fuchsia-300/90" title={`ThinkStream <think>: ${vision.currentThought}`}>
+                &lt;think&gt; {vision.currentThought}
+              </p>
+            )}
             <p className="truncate font-mono text-[9px] text-slate-400">
               {vision.activeBackend} · buf {vision.bufferDepth}f
+              {vision.thinkStreamActive ? ` · RCSM ${vision.rcsmCount}${vision.kvCacheTokens > 0 ? ` · KV ${vision.kvCacheTokens}t (${vision.windowUsed}/${vision.windowMax}w)` : ''}` : ''}
             </p>
           </div>
+
+          {vision.thinkStreamActive && vision.rcsmCount > 0 && onResetThinkStream && (
+            <button
+              type="button"
+              onClick={onResetThinkStream}
+              title="Reset ThinkStream RCSM reasoning memory & GPU KV cache"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
 
           {yukiConnected && (
             <button

@@ -117,7 +117,7 @@ const CommandWorkstation = memo(function CommandWorkstation({
 
       g.fillStyle = '#38bdf8';
       g.font = 'bold 18px monospace';
-      g.fillText('GPU + STREAMING VLM TELEMETRY', 24, 42);
+      g.fillText('GPU + THINKSTREAM VLM TELEMETRY', 24, 42);
 
       const fpsCol = gpuMetrics.fps >= 55 ? '#34d399' : gpuMetrics.fps >= 38 ? '#fbbf24' : '#fb7185';
       g.fillStyle = fpsCol;
@@ -129,8 +129,9 @@ const CommandWorkstation = memo(function CommandWorkstation({
       g.fillText(`${gpuMetrics.frameMs}ms | DPR ${gpuMetrics.dpr}x | CALLS ${gpuMetrics.drawCalls}`, 24, 138);
 
       g.fillStyle = vision.source !== 'none' ? '#34d399' : '#64748b';
+      const tsTag = vision.thinkStreamActive ? `TS:${vision.thinkPhase.toUpperCase()} RCSM:${vision.rcsmCount}` : vision.eventType.toUpperCase();
       g.fillText(
-        `VISION: ${vision.actualFps}/${vision.targetFps} FPS | BUF ${vision.bufferDepth}f | ${vision.eventType.toUpperCase()}`,
+        `VISION: ${vision.actualFps}/${vision.targetFps} FPS | BUF ${vision.bufferDepth}f | ${tsTag}`,
         24,
         170,
       );

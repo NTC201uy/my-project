@@ -28,6 +28,7 @@ export default function SettingsModal({
   vision,
   onConnectGpuVlm,
   onDisconnectGpuVlm,
+  onResetThinkStream,
   ue5State,
   ue5Detail,
   onConnectUe5,
@@ -53,6 +54,7 @@ export default function SettingsModal({
   vision: VisionTelemetry;
   onConnectGpuVlm: (url?: string) => void;
   onDisconnectGpuVlm: () => void;
+  onResetThinkStream?: () => void;
   ue5State: Ue5StreamState;
   ue5Detail: string;
   onConnectUe5: (url?: string) => void;
@@ -308,34 +310,73 @@ export default function SettingsModal({
           {tab === 'vision' && (
             <div className="space-y-4">
               <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-white">Real-Time Streaming VLM Engine</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-white">ThinkStream + 8 FPS Streaming VLM</h3>
+                  <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-200 ring-1 ring-fuchsia-400/40">
+                    ECCV2026 Repo Integrated
+                  </span>
+                </div>
                 <p className="leading-relaxed text-slate-400">
-                  Continuously streams chronological multi-frame windows (from Camera, Screen Share, or Yuki&apos;s own 3D First-Person Eyes) with live token-by-token output to both Zohar and Yuki!
+                  Powered by the bundled <code className="text-fuchsia-300">ThinkStream</code> repo (<strong className="text-slate-200">Watch-Think-Speak</strong> + <strong className="text-slate-200">RCSM</strong> compressed thought memory &amp; sliding KV eviction). Streams live Camera, Screen Share, or Yuki&apos;s 3D First-Person Eyes!
                 </p>
 
                 <div className="flex flex-wrap gap-1.5">
-                  {VLM_PRESETS.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() =>
-                        patch({
-                          vlmBackendMode: p.mode,
-                          vlmEndpointUrl: p.endpoint,
-                          vlmModel: p.model,
-                        })
-                      }
-                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                        (p.mode === 'gemini_stream' && settings.vlmBackendMode !== 'openai_stream' && !settings.vlmEndpointUrl) ||
-                        (p.endpoint && settings.vlmEndpointUrl === p.endpoint)
-                          ? 'bg-sky-500/30 text-sky-100 ring-1 ring-sky-400/60'
-                          : 'bg-white/6 text-slate-300 hover:bg-white/12'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+                  {VLM_PRESETS.map((p) => {
+                    const selected =
+                      (p.id === 'thinkstream_gpu' && settings.vlmBackendMode === 'gpu_ws') ||
+                      (p.mode === 'gemini_stream' && settings.vlmBackendMode !== 'openai_stream' && settings.vlmBackendMode !== 'gpu_ws' && !settings.vlmEndpointUrl) ||
+                      (p.id !== 'thinkstream_gpu' && Boolean(p.endpoint) && settings.vlmEndpointUrl === p.endpoint);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          patch({
+                            vlmBackendMode: p.mode,
+                            vlmEndpointUrl: p.endpoint,
+                            vlmModel: p.model,
+                            ...(p.wsUrl ? { gpuVlmUrl: p.wsUrl } : {}),
+                            ...(p.id === 'thinkstream_gpu' ? { thinkStreamMode: true } : {}),
+                          })
+                        }
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                          selected
+                            ? p.id === 'thinkstream_gpu'
+                              ? 'bg-fuchsia-500/30 text-fuchsia-100 ring-1 ring-fuchsia-400/60'
+                              : 'bg-sky-500/30 text-sky-100 ring-1 ring-sky-400/60'
+                            : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                <label className="flex items-center justify-between text-slate-200">
+                  <span>ThinkStream Watch-Think-Speak + RCSM</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.thinkStreamMode}
+                    onChange={(e) => patch({ thinkStreamMode: e.target.checked })}
+                    className="h-4 w-4 accent-fuchsia-400"
+                  />
+                </label>
+
+                {settings.thinkStreamMode && (
+                  <label className="flex items-center justify-between text-slate-200">
+                    <span>Think Token Budget (per chunk)</span>
+                    <select
+                      value={settings.thinkStreamMaxTokens}
+                      onChange={(e) => patch({ thinkStreamMaxTokens: Number(e.target.value) })}
+                      className="rounded-lg border border-white/15 bg-[#121633] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value={16}>16 tokens (Ultra-Low Latency)</option>
+                      <option value={24}>24 tokens (ThinkStream Default)</option>
+                      <option value={48}>48 tokens (Deep Reasoning)</option>
+                    </select>
+                  </label>
+                )}
 
                 <label className="flex items-center justify-between text-slate-200">
                   <span>Streaming VLM Backend</span>
@@ -346,8 +387,8 @@ export default function SettingsModal({
                   >
                     <option value="auto">Auto (OpenAI VLM if URL set, else Gemini)</option>
                     <option value="gemini_stream">Gemini Multimodal Token Stream</option>
-                    <option value="openai_stream">OpenAI-Compat VLM SSE (vLLM / Qwen-VL / Groq / OpenRouter / Ollama)</option>
-                    <option value="gpu_ws">Dedicated GPU WebSocket Server</option>
+                    <option value="openai_stream">OpenAI-Compat VLM SSE (ThinkStream / vLLM / Groq / OpenRouter / Ollama)</option>
+                    <option value="gpu_ws">Native ThinkStream GPU WebSocket Server</option>
                   </select>
                 </label>
 
@@ -440,39 +481,57 @@ export default function SettingsModal({
               </div>
 
               <div className="space-y-2.5 border-t border-white/10 pt-4">
-                <h3 className="text-sm font-semibold text-white">Dedicated GPU StreamingVLM WebSocket</h3>
+                <h3 className="text-sm font-semibold text-white">Native ThinkStream GPU WebSocket (Repo Engine)</h3>
                 <p className="leading-relaxed text-slate-400">
-                  Point Animate at our included <code className="text-slate-200">gpu-vision-server/server.py</code> (now with live token-by-token streaming) running on an RTX 4090 / H100.
+                  Runs the bundled <code className="text-fuchsia-300">ThinkStream/</code> repo via <code className="text-slate-200">gpu-vision-server/server.py</code> using CUDA Graphs, FlashAttention 2, and RCSM KV-cache eviction:
                 </p>
+                <pre className="overflow-x-auto rounded-lg border border-white/10 bg-black/40 p-2 font-mono text-[10px] text-emerald-200">
+                  VISION_BACKEND=thinkstream THINKSTREAM_MODEL_ID=CASIA-IVA-Lab/ThinkStream-3B uvicorn server:app --port 8008
+                </pre>
                 <input
                   type="url"
                   className={inputCls}
-                  placeholder="wss://your-gpu-server:8008/ws/stream"
+                  placeholder="ws://127.0.0.1:8008/ws/stream"
                   value={settings.gpuVlmUrl}
                   onChange={(e) => patch({ gpuVlmUrl: e.target.value })}
                 />
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {vision.gpuVlmState === 'streaming' || vision.gpuVlmState === 'connecting' ? (
                     <button
                       type="button"
                       onClick={onDisconnectGpuVlm}
                       className="rounded-xl bg-rose-500/25 px-3.5 py-2 font-semibold text-rose-100 ring-1 ring-rose-400/40"
                     >
-                      Disconnect GPU VLM
+                      Disconnect ThinkStream GPU
                     </button>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => onConnectGpuVlm(settings.gpuVlmUrl)}
-                      className="rounded-xl bg-sky-500/25 px-3.5 py-2 font-semibold text-sky-100 ring-1 ring-sky-400/40 hover:bg-sky-500/35"
+                      onClick={() => onConnectGpuVlm(settings.gpuVlmUrl || 'ws://127.0.0.1:8008/ws/stream')}
+                      className="rounded-xl bg-fuchsia-500/25 px-3.5 py-2 font-semibold text-fuchsia-100 ring-1 ring-fuchsia-400/40 hover:bg-fuchsia-500/35"
                     >
-                      Connect GPU Vision
+                      Connect ThinkStream GPU
+                    </button>
+                  )}
+                  {onResetThinkStream && (
+                    <button
+                      type="button"
+                      onClick={onResetThinkStream}
+                      className="rounded-xl border border-white/15 px-3 py-2 text-slate-300 hover:bg-white/10"
+                    >
+                      Reset RCSM Memory ({vision.rcsmCount})
                     </button>
                   )}
                 </div>
                 <p className="text-[11px] text-sky-300">
                   Active: <strong className="text-white">{vision.activeBackend}</strong> — {vision.gpuVlmDetail}
                 </p>
+                {vision.thinkStreamActive && (
+                  <p className="font-mono text-[10px] text-fuchsia-300">
+                    Phase: {vision.thinkPhase.toUpperCase()} · Chunk #{vision.chunkIdx} · RCSM {vision.rcsmCount}
+                    {vision.kvCacheTokens > 0 ? ` · KV ${vision.kvCacheTokens}t (${vision.windowUsed}/${vision.windowMax}w)` : ''}
+                  </p>
+                )}
               </div>
             </div>
           )}

@@ -333,6 +333,7 @@ export default function App() {
         yukiName={core.yukiStatus.name}
         yukiConnected={core.yukiStatus.connected}
         busy={core.thinking !== null}
+        onResetThinkStream={core.resetThinkStreamMemory}
         onReactNow={() => {
           setTranscriptOpen(true);
           void core.reactToStreamBurst('manual');
@@ -475,6 +476,7 @@ export default function App() {
         vision={core.vision}
         onConnectGpuVlm={core.connectGpuVlm}
         onDisconnectGpuVlm={core.disconnectGpuVlm}
+        onResetThinkStream={core.resetThinkStreamMemory}
         ue5State={core.ue5State}
         ue5Detail={core.ue5Detail}
         onConnectUe5={core.connectUe5}
