@@ -4,6 +4,11 @@ import { join } from 'node:path';
 import { GoogleGenAI, Modality } from '@google/genai';
 import { loadEnv, type Connect, type Plugin } from 'vite';
 import type { ConversationTurn, EvolutionProposal } from '../shared/types';
+import {
+  buildThinkStreamChunkPrompt,
+  parseThinkStreamOutput,
+  THINKSTREAM_SYSTEM_PROMPT,
+} from '../shared/thinkStreamProtocol';
 import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../shared/zoharPersona';
 
@@ -50,7 +55,7 @@ function attachRoutes(
       res.end();
       return;
     }
-    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true, vlmStream: true });
+    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true, vlmStream: true, thinkStream: true });
   });
 
   // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
@@ -77,6 +82,10 @@ function attachRoutes(
           model?: string;
           frames?: string[];
           timeline?: string[];
+          rcsmTraces?: string[];
+          thinkStreamMode?: boolean;
+          userQuery?: string;
+          chunkIdx?: number;
           sourceLabel?: string;
           yukiContext?: string;
         };
@@ -90,16 +99,36 @@ function attachRoutes(
         const timeline = Array.isArray(body.timeline)
           ? body.timeline.filter((s): s is string => typeof s === 'string').slice(-8)
           : [];
+        const rcsmTraces = Array.isArray(body.rcsmTraces)
+          ? body.rcsmTraces.filter((s): s is string => typeof s === 'string').slice(-8)
+          : [];
+        const thinkStreamMode = body.thinkStreamMode !== false;
+        const userQuery = typeof body.userQuery === 'string' ? body.userQuery.trim().slice(0, 400) : '';
+        const chunkIdx = typeof body.chunkIdx === 'number' && body.chunkIdx > 0 ? body.chunkIdx : 1;
         const sourceLabel = typeof body.sourceLabel === 'string' ? body.sourceLabel : 'live video';
         const recent = timeline.slice(-5).map((t) => `- ${t}`).join('\n') || '(stream just started)';
-        const prompt = [
-          `Live continuous video feed (${frames.length} chronological frames from an 8 FPS ring buffer, source: ${sourceLabel}).`,
-          body.yukiContext ? `Observer spatial context: ${body.yukiContext}` : '',
-          `Previous observations:\n${recent}`,
-          'In ONE vivid, ultra-concise real-time sentence (<22 words), describe what is actively happening, moving, or visible right now across these frames. Focus on motion, objects, people, screen content, or changes. No preamble, no markdown.',
-        ]
-          .filter(Boolean)
-          .join('\n');
+        const prompt = thinkStreamMode
+          ? buildThinkStreamChunkPrompt({
+              framesCount: frames.length,
+              sourceLabel,
+              rcsmTraces,
+              timeline,
+              spatialContext: body.yukiContext,
+              userQuery: userQuery || undefined,
+              chunkIdx,
+            })
+          : [
+              `Live continuous video feed (${frames.length} chronological frames from an 8 FPS ring buffer, source: ${sourceLabel}).`,
+              body.yukiContext ? `Observer spatial context: ${body.yukiContext}` : '',
+              `Previous observations:\n${recent}`,
+              'In ONE vivid, ultra-concise real-time sentence (<22 words), describe what is actively happening, moving, or visible right now across these frames. Focus on motion, objects, people, screen content, or changes. No preamble, no markdown.',
+            ]
+              .filter(Boolean)
+              .join('\n');
+        const systemPrompt = thinkStreamMode
+          ? THINKSTREAM_SYSTEM_PROMPT
+          : 'You are a real-time StreamingVLM perception engine. Output one crisp, grounded, live sentence describing the temporal action across the video frames.';
+        const maxTokens = thinkStreamMode ? 130 : 90;
 
         res.statusCode = 200;
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -130,12 +159,11 @@ function attachRoutes(
               model,
               stream: true,
               temperature: 0.45,
-              max_tokens: 90,
+              max_tokens: maxTokens,
               messages: [
                 {
                   role: 'system',
-                  content:
-                    'You are a real-time StreamingVLM perception engine. Output one crisp, grounded, live sentence describing the temporal action across the video frames.',
+                  content: systemPrompt,
                 },
                 { role: 'user', content },
               ],
@@ -169,18 +197,38 @@ function attachRoutes(
                 const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? '';
                 if (delta) {
                   full += delta;
-                  writeSse({ type: 'delta', text: delta, full });
+                  if (thinkStreamMode) {
+                    const parsed = parseThinkStreamOutput(full);
+                    writeSse({
+                      type: 'delta',
+                      text: delta,
+                      full,
+                      phase: parsed.phase,
+                      thought: parsed.thought,
+                      response: parsed.response,
+                      isSilent: parsed.isSilent,
+                      summary: parsed.summary,
+                    });
+                  } else {
+                    writeSse({ type: 'delta', text: delta, full });
+                  }
                 }
               } catch {
                 // ignore malformed chunk
               }
             }
           }
+          const finalParsed = thinkStreamMode ? parseThinkStreamOutput(full) : null;
           writeSse({
             type: 'done',
             full: full.trim(),
+            phase: finalParsed?.phase ?? 'speak',
+            thought: finalParsed?.thought ?? '',
+            response: finalParsed?.response ?? full.trim(),
+            isSilent: finalParsed?.isSilent ?? false,
+            summary: finalParsed?.summary ?? full.trim(),
             latencyMs: Date.now() - t0,
-            backend: `StreamingVLM (${model})`,
+            backend: thinkStreamMode ? `ThinkStream (${model})` : `StreamingVLM (${model})`,
           });
           res.end();
           return;
@@ -205,10 +253,9 @@ function attachRoutes(
           model,
           contents: [{ role: 'user', parts }],
           config: {
-            systemInstruction:
-              'You are Animate’s real-time StreamingVLM vision cortex. Describe live motion and visual details across chronological video frames in one crisp sentence (<22 words).',
+            systemInstruction: systemPrompt,
             temperature: 0.45,
-            maxOutputTokens: 90,
+            maxOutputTokens: maxTokens,
           },
         });
         let full = '';
@@ -216,14 +263,34 @@ function attachRoutes(
           const delta = chunk.text ?? '';
           if (delta) {
             full += delta;
-            writeSse({ type: 'delta', text: delta, full });
+            if (thinkStreamMode) {
+              const parsed = parseThinkStreamOutput(full);
+              writeSse({
+                type: 'delta',
+                text: delta,
+                full,
+                phase: parsed.phase,
+                thought: parsed.thought,
+                response: parsed.response,
+                isSilent: parsed.isSilent,
+                summary: parsed.summary,
+              });
+            } else {
+              writeSse({ type: 'delta', text: delta, full });
+            }
           }
         }
+        const finalParsed = thinkStreamMode ? parseThinkStreamOutput(full) : null;
         writeSse({
           type: 'done',
           full: full.trim(),
+          phase: finalParsed?.phase ?? 'speak',
+          thought: finalParsed?.thought ?? '',
+          response: finalParsed?.response ?? full.trim(),
+          isSilent: finalParsed?.isSilent ?? false,
+          summary: finalParsed?.summary ?? full.trim(),
           latencyMs: Date.now() - t0,
-          backend: `Gemini Stream (${model})`,
+          backend: thinkStreamMode ? `ThinkStream · Gemini (${model})` : `Gemini Stream (${model})`,
         });
         res.end();
       } catch (err) {
