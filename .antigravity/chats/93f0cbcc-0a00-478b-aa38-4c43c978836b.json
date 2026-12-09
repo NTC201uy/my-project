@@ -484,6 +484,18 @@
       "created_at": "2026-12-09T12:02:15.830Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "1b84444f-be4f-4803-940f-8faa8f165c6e",
+      "role": "user",
+      "content": "Can you intergrate the thinkstream repo to my project",
+      "status": "pending",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-09T12:05:35.672Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
