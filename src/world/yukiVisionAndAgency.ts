@@ -329,8 +329,6 @@ export function executeThinkStreamYukiAgency(input: ThinkStreamMotorInput): Thin
     return noop;
   }
 
-  const actionsTaken: string[] = [];
-
   // 1. Explicit [WASD: ...] tag (e.g. [WASD: W+D sprint duration=1.8] or [WASD: SPACE])
   const wasdTag = combined.match(/\[WASD:\s*([^\]]+)\]/i);
   if (wasdTag) {
