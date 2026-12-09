@@ -188,6 +188,8 @@ export class StreamingVlmEngine {
   private kvCacheTokens = 0;
   private windowUsed = 0;
   private windowMax = 20;
+  private lastDeltaThinkChunk = -1;
+  private latestMotionScore = 0;
 
   private vlmConfig: VlmStreamConfig = {
     mode: 'auto',
@@ -215,6 +217,17 @@ export class StreamingVlmEngine {
   private onTelemetry?: (t: VisionTelemetry) => void;
   private onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
   private onLiveFrame?: (base64Jpeg: string) => void;
+  private onThinkTrace?: (trace: {
+    thought: string;
+    response: string;
+    phase: ThinkStreamPhase;
+    isSilent: boolean;
+    source: VisionSource;
+    eventType: VisualEventType;
+    motionScore: number;
+    chunkIdx: number;
+    fromDelta: boolean;
+  }) => void;
   private onStreamObservation?: (
     sceneUnderstanding: string,
     frames: string[],
@@ -226,6 +239,7 @@ export class StreamingVlmEngine {
       phase: ThinkStreamPhase;
       thought: string;
       isSilent: boolean;
+      motionScore: number;
     },
   ) => void;
   private getSpatialContext?: () => string;
@@ -244,6 +258,17 @@ export class StreamingVlmEngine {
     onTelemetry?: (t: VisionTelemetry) => void;
     onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
     onLiveFrame?: (base64Jpeg: string) => void;
+    onThinkTrace?: (trace: {
+      thought: string;
+      response: string;
+      phase: ThinkStreamPhase;
+      isSilent: boolean;
+      source: VisionSource;
+      eventType: VisualEventType;
+      motionScore: number;
+      chunkIdx: number;
+      fromDelta: boolean;
+    }) => void;
     onStreamObservation?: (
       sceneUnderstanding: string,
       frames: string[],
@@ -255,6 +280,7 @@ export class StreamingVlmEngine {
         phase: ThinkStreamPhase;
         thought: string;
         isSilent: boolean;
+        motionScore: number;
       },
     ) => void;
     getSpatialContext?: () => string;
@@ -263,6 +289,7 @@ export class StreamingVlmEngine {
     this.onTelemetry = handlers.onTelemetry;
     this.onVisualEvent = handlers.onVisualEvent;
     this.onLiveFrame = handlers.onLiveFrame;
+    this.onThinkTrace = handlers.onThinkTrace;
     this.onStreamObservation = handlers.onStreamObservation;
     this.getSpatialContext = handlers.getSpatialContext;
     this.onStreamEnded = handlers.onStreamEnded;
@@ -307,6 +334,7 @@ export class StreamingVlmEngine {
     this.chunkIdx = 0;
     this.kvCacheTokens = 0;
     this.windowUsed = 0;
+    this.lastDeltaThinkChunk = -1;
     this.thinkPhase = this.source === 'none' ? 'standby' : 'watch';
     if (this.vlmWs?.readyState === WebSocket.OPEN) {
       this.vlmWs.send(JSON.stringify({ type: 'reset' }));
@@ -457,6 +485,24 @@ export class StreamingVlmEngine {
             if (data.phase) this.thinkPhase = data.phase;
             if (thought) this.currentThought = thought;
             if (scene) this.currentUnderstanding = scene;
+            if (
+              thought &&
+              this.thinkPhase !== 'think' &&
+              this.chunkIdx !== this.lastDeltaThinkChunk
+            ) {
+              this.lastDeltaThinkChunk = this.chunkIdx;
+              this.onThinkTrace?.({
+                thought,
+                response: scene,
+                phase: this.thinkPhase,
+                isSilent: Boolean(data.isSilent),
+                source: this.source,
+                eventType: 'steady_motion',
+                motionScore: this.latestMotionScore,
+                chunkIdx: this.chunkIdx,
+                fromDelta: true,
+              });
+            }
             this.emitTelemetry(0.12, 'steady_motion');
             return;
           }
@@ -487,6 +533,7 @@ export class StreamingVlmEngine {
               phase: this.thinkPhase,
               thought: this.currentThought,
               isSilent: false,
+              motionScore: this.latestMotionScore,
             });
           } else if (thought) {
             this.onStreamObservation?.(thought, this.getTemporalBurst(4), {
@@ -497,6 +544,7 @@ export class StreamingVlmEngine {
               phase: this.thinkPhase,
               thought: this.currentThought,
               isSilent: true,
+              motionScore: this.latestMotionScore,
             });
           }
           this.emitTelemetry(this.isSilent ? 0.03 : 0.1, this.isSilent ? 'idle' : 'steady_motion');
@@ -742,6 +790,24 @@ export class StreamingVlmEngine {
               if (parsed.thought) this.currentThought = parsed.thought;
               if (parsed.response) this.currentUnderstanding = parsed.response;
               else if (parsed.thought) this.currentUnderstanding = parsed.thought;
+              if (
+                finalRawText.includes('</think>') &&
+                parsed.thought &&
+                this.chunkIdx !== this.lastDeltaThinkChunk
+              ) {
+                this.lastDeltaThinkChunk = this.chunkIdx;
+                this.onThinkTrace?.({
+                  thought: parsed.thought,
+                  response: parsed.response,
+                  phase: parsed.phase,
+                  isSilent: parsed.isSilent,
+                  source: this.source,
+                  eventType,
+                  motionScore: this.latestMotionScore,
+                  chunkIdx: this.chunkIdx,
+                  fromDelta: true,
+                });
+              }
             } else {
               this.currentUnderstanding = finalRawText.trim();
             }
@@ -854,6 +920,24 @@ export class StreamingVlmEngine {
                     if (parsed.thought) this.currentThought = parsed.thought;
                     if (parsed.response) this.currentUnderstanding = parsed.response;
                     else if (parsed.thought) this.currentUnderstanding = parsed.thought;
+                    if (
+                      finalRawText.includes('</think>') &&
+                      parsed.thought &&
+                      this.chunkIdx !== this.lastDeltaThinkChunk
+                    ) {
+                      this.lastDeltaThinkChunk = this.chunkIdx;
+                      this.onThinkTrace?.({
+                        thought: parsed.thought,
+                        response: parsed.response,
+                        phase: parsed.phase,
+                        isSilent: parsed.isSilent,
+                        source: this.source,
+                        eventType,
+                        motionScore: this.latestMotionScore,
+                        chunkIdx: this.chunkIdx,
+                        fromDelta: true,
+                      });
+                    }
                   } else {
                     this.currentUnderstanding = finalRawText.trim();
                   }
@@ -901,6 +985,24 @@ export class StreamingVlmEngine {
                     if (ev.thought) this.currentThought = ev.thought;
                     if (ev.response) this.currentUnderstanding = ev.response;
                     else if (ev.summary) this.currentUnderstanding = ev.summary;
+                    if (
+                      finalRawText.includes('</think>') &&
+                      this.currentThought &&
+                      this.chunkIdx !== this.lastDeltaThinkChunk
+                    ) {
+                      this.lastDeltaThinkChunk = this.chunkIdx;
+                      this.onThinkTrace?.({
+                        thought: this.currentThought,
+                        response: ev.response ?? '',
+                        phase: this.thinkPhase,
+                        isSilent: Boolean(ev.isSilent),
+                        source: this.source,
+                        eventType,
+                        motionScore: this.latestMotionScore,
+                        chunkIdx: this.chunkIdx,
+                        fromDelta: true,
+                      });
+                    }
                   } else if (ev.full) {
                     this.currentUnderstanding = ev.full.trim();
                   }
@@ -950,6 +1052,7 @@ export class StreamingVlmEngine {
             phase: parsed.phase,
             thought: this.currentThought,
             isSilent: false,
+            motionScore: this.latestMotionScore,
           });
         } else if (parsed.thought) {
           this.currentUnderstanding = parsed.isSilent ? `[Silent] ${parsed.thought}` : parsed.thought;
@@ -961,6 +1064,7 @@ export class StreamingVlmEngine {
             phase: parsed.phase,
             thought: this.currentThought,
             isSilent: parsed.isSilent,
+            motionScore: this.latestMotionScore,
           });
         }
         return cleaned || null;
@@ -980,6 +1084,7 @@ export class StreamingVlmEngine {
           phase: 'speak',
           thought: '',
           isSilent: false,
+          motionScore: this.latestMotionScore,
         });
       }
       return cleaned || null;
@@ -1056,6 +1161,7 @@ export class StreamingVlmEngine {
     if (!base64) return;
 
     const now = performance.now();
+    this.latestMotionScore = Math.min(1, delta * 4);
     this.ringBuffer.push({ ts: now, base64, delta });
     if (this.ringBuffer.length > this.maxBufferFrames) {
       this.ringBuffer.shift();

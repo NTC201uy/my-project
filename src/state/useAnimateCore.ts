@@ -44,7 +44,10 @@ import { commandAvatarEmote, commandAvatarGoTo } from '../world/physicsAndNav';
 import {
   buildYukiPerceptionPrompt,
   describeYukiSpatialSight,
+  executeThinkStreamYukiAgency,
   parseAndExecuteYukiAgency,
+  resetThinkStreamMotorState,
+  type ThinkStreamMotorDecision,
 } from '../world/yukiVisionAndAgency';
 
 export interface AnimateMessage extends ConversationTurn {
@@ -194,6 +197,7 @@ export function useAnimateCore() {
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const [yukiEyesOn, setYukiEyesOn] = useState(false);
   const [yukiEyeCanvas, setYukiEyeCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [lastThinkMotor, setLastThinkMotor] = useState<ThinkStreamMotorDecision | null>(null);
   const visionRef = useRef<VisionTelemetry>(INITIAL_VISION_TELEMETRY);
   const lastYukiAutoSightRef = useRef(0);
 
@@ -534,6 +538,24 @@ export function useAnimateCore() {
         yukiRef.current.connected
           ? describeYukiSpatialSight(settingsRef.current.weather, visionRef.current)
           : '',
+      onThinkTrace: (trace) => {
+        // Direct ThinkStream `<think>` -> Yuki autonomous 3D motor loop (fires as soon as </think> completes!)
+        if (!yukiRef.current.connected || !settingsRef.current.yukiFreeWill) return;
+        const decision = executeThinkStreamYukiAgency({
+          thought: trace.thought,
+          response: trace.response,
+          phase: trace.phase,
+          isSilent: trace.isSilent,
+          source: trace.source,
+          eventType: trace.eventType,
+          motionScore: trace.motionScore,
+          freeWillOn: settingsRef.current.yukiFreeWill,
+          fromThinkStreamDelta: trace.fromDelta,
+        });
+        if (decision.executed) {
+          setLastThinkMotor(decision);
+        }
+      },
       onStreamObservation: (scene, _frames, meta) => {
         if (!meta.isSilent) {
           setStreamTimeline((prev) => {
@@ -541,6 +563,25 @@ export function useAnimateCore() {
             return [...prev, scene].slice(-12);
           });
         }
+
+        // Feed ThinkStream Watch-Think-Speak decisions directly into Yuki's autonomous character controller!
+        if (yukiRef.current.connected && settingsRef.current.yukiFreeWill) {
+          const decision = executeThinkStreamYukiAgency({
+            thought: meta.thought,
+            response: meta.isSilent ? '' : scene,
+            phase: meta.phase,
+            isSilent: meta.isSilent,
+            source: meta.source,
+            eventType: meta.eventType,
+            motionScore: meta.motionScore,
+            freeWillOn: settingsRef.current.yukiFreeWill,
+            fromThinkStreamDelta: false,
+          });
+          if (decision.executed) {
+            setLastThinkMotor(decision);
+          }
+        }
+
         // Autonomous Yuki Sight Loop: periodically feed live ThinkStream / StreamingVLM sight into Yuki
         // Respect ThinkStream's <silent> signal so Yuki stays naturally calm when nothing changed!
         const now = Date.now();
@@ -1198,6 +1239,8 @@ export function useAnimateCore() {
 
   const resetThinkStreamMemory = useCallback(() => {
     vlmRef.current?.resetThinkStreamMemory();
+    resetThinkStreamMotorState();
+    setLastThinkMotor(null);
     setStreamTimeline([]);
   }, []);
 
@@ -1280,6 +1323,7 @@ export function useAnimateCore() {
     videoElement,
     yukiEyesOn,
     yukiEyeCanvas,
+    lastThinkMotor,
     yukiStatus,
     liveState,
     liveDetail,

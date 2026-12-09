@@ -332,6 +332,7 @@ export default function App() {
         yukiEyeCanvas={core.yukiEyeCanvas}
         yukiName={core.yukiStatus.name}
         yukiConnected={core.yukiStatus.connected}
+        lastThinkMotor={core.lastThinkMotor}
         busy={core.thinking !== null}
         onResetThinkStream={core.resetThinkStreamMemory}
         onReactNow={() => {

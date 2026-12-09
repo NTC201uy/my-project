@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react';
-import { Activity, BrainCircuit, Eye, RotateCcw, Sparkles } from 'lucide-react';
+import { Activity, BrainCircuit, Eye, Navigation, RotateCcw, Sparkles } from 'lucide-react';
 import type { VisionTelemetry } from '../vision/streamingVlmEngine';
+import type { ThinkStreamMotorDecision } from '../world/yukiVisionAndAgency';
 
 export default function VisionTelemetryBar({
   vision,
   yukiEyeCanvas,
   yukiName,
   yukiConnected,
+  lastThinkMotor,
   onReactNow,
   onYukiLookNow,
   onResetThinkStream,
@@ -16,6 +18,7 @@ export default function VisionTelemetryBar({
   yukiEyeCanvas: HTMLCanvasElement | null;
   yukiName: string;
   yukiConnected: boolean;
+  lastThinkMotor?: ThinkStreamMotorDecision | null;
   onReactNow: () => void;
   onYukiLookNow: () => void;
   onResetThinkStream?: () => void;
@@ -106,6 +109,12 @@ export default function VisionTelemetryBar({
             <p className="truncate font-mono text-[9px] text-slate-400">
               {vision.activeBackend} · buf {vision.bufferDepth}f
               {vision.thinkStreamActive ? ` · RCSM ${vision.rcsmCount}${vision.kvCacheTokens > 0 ? ` · KV ${vision.kvCacheTokens}t (${vision.windowUsed}/${vision.windowMax}w)` : ''}` : ''}
+              {yukiConnected && lastThinkMotor?.executed && (
+                <span className="ml-1.5 inline-flex items-center gap-0.5 text-emerald-300">
+                  <Navigation className="inline h-2.5 w-2.5" />
+                  {lastThinkMotor.summary}
+                </span>
+              )}
             </p>
           </div>
 
