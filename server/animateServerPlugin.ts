@@ -61,7 +61,18 @@ function attachRoutes(
       res.end();
       return;
     }
-    sendJson(res, 200, { ok: true, mcpOAuth: true, mcpProxy: true, vlmStream: true, thinkStream: true });
+    const mergedEnv = { ...process.env, ...getEnv() };
+    const yukiCfg = getServerYukiConfig(mergedEnv);
+    sendJson(res, 200, {
+      ok: true,
+      mcpOAuth: true,
+      mcpProxy: true,
+      vlmStream: true,
+      thinkStream: true,
+      yukiServerAuth: yukiCfg.enabled,
+      yukiMcpUrl: yukiCfg.configuredUrl,
+      yukiMcpName: yukiCfg.configuredName,
+    });
   });
 
   // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
@@ -421,19 +432,45 @@ function attachRoutes(
           sendJson(res, 400, { error: 'A valid http(s) MCP URL is required.' });
           return;
         }
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          'MCP-Protocol-Version': body.protocolVersion || '2025-06-18',
-        };
-        if (body.sessionId) headers['Mcp-Session-Id'] = body.sessionId;
-        if (body.token) headers.Authorization = `Bearer ${body.token}`;
+        const mergedEnv = { ...process.env, ...getEnv() };
+        const clientToken = body.token?.trim() || '';
+        let usedServerAuth = false;
+        let authToken = clientToken;
+        if (!authToken) {
+          const serverToken = await resolveServerYukiToken(mergedEnv, body.url);
+          if (serverToken) {
+            authToken = serverToken;
+            usedServerAuth = true;
+          }
+        }
 
-        const upstream = await fetch(body.url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body.payload ?? {}),
-        });
+        const forward = (token: string) => {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': body.protocolVersion || '2025-06-18',
+          };
+          if (body.sessionId) headers['Mcp-Session-Id'] = body.sessionId;
+          if (token) headers.Authorization = `Bearer ${token}`;
+          return fetch(body.url!, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body.payload ?? {}),
+          });
+        };
+
+        let upstream = await forward(authToken);
+        if (
+          (upstream.status === 401 || upstream.status === 403) &&
+          usedServerAuth &&
+          canUseServerAuthForUrl(body.url, mergedEnv)
+        ) {
+          const refreshed = await refreshServerYukiToken(mergedEnv, body.url);
+          if (refreshed) {
+            upstream = await forward(refreshed);
+          }
+        }
+
         const text = await upstream.text();
         res.statusCode = upstream.status;
         res.setHeader(
