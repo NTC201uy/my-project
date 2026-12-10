@@ -640,6 +640,18 @@
       "created_at": "2026-12-10T07:01:42.713Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "685347ee-9345-4dde-8996-30bc4b5dda64",
+      "role": "agent",
+      "content": "Updated the Vercel deploy button to link directly to `NTC201uy/my-project` (instead of cloning a disconnected copy) and rebuilding now. I'll follow up once the build finishes.\nGot it — that explains why Yuki won't connect!\n\n### Why you're stuck in Static Preview Mode\n1. The preview host (`antigravity.luch.dev`) only serves static files — it cannot run `/api/mcp-oauth` or `/api/mcp-proxy`, and `mcp.animates.ai` blocks direct browser requests (CORS).\n2. I checked `NTC201uy/my-project` on GitHub and there are **no Vercel deployments linked to this repo yet** — the old Vercel button used `vercel.com/new/clone`, which created a separate copy repo on Dec 7 that never received any of our updates.\n3. I just updated that button in [SettingsModal.tsx](https://github.com/NTC201uy/my-project/blob/main/src/ui/SettingsModal.tsx#L207-L215) to import `NTC201uy/my-project` directly (`https://vercel.com/new/import?s=https://github.com/NTC201uy/my-project`), so every future update auto-deploys to Vercel automatically.\n\n### How to remove Static Preview Mode permanently (takes 30 seconds)\n1. **If you already have a Vercel URL** for `NTC201uy/my-project`, reply with your `https://....vercel.app` link here — I will hardcode it as the default backend in the app so you never see Static Preview Mode again and Yuki connects automatically everywhere.\n2. **If you haven't linked `NTC201uy/my-project` directly yet**, tap this link, click **Deploy**, and reply with the `.vercel.app` URL it gives you:\n   https://vercel.com/new/import?s=https://github.com/NTC201uy/my-project\n\n*(You can also open your `.vercel.app` URL directly in Safari/Chrome instead of the static preview — sign-in and Yuki MCP work natively there with zero setup.)*",
+      "status": "completed",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "d4a49b12-5060-463c-8c39-d79d9c8ce897",
+      "created_at": "2026-12-10T07:03:17.218Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
