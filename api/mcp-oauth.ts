@@ -1,14 +1,17 @@
 // Self-contained Vercel Serverless Route: GET/POST /api/mcp-oauth
 // ZERO cross-folder relative imports so @vercel/node compiles & runs cleanly under every TS/ESM config.
-// Supports:
-//   1. GET /api/mcp-oauth?action=start -> 302 Animates.ai -> GET /api/mcp-oauth?code=...&state=... -> 302 returnTo#animate_oauth=...
-//      Uses AES-256-GCM sealed `state` + optional HttpOnly SameSite=Lax cookie (works even when iOS/WebView strips cookies!).
-//   2. POST /api/mcp-oauth { action: 'prepare' | 'exchange' | 'refresh', ... }
+// Features:
+//   - Compact AES-256-GCM sealed OAuth `state` (~215 chars) + HttpOnly SameSite=Lax cookie
+//   - Works even if iOS Safari / WKWebView drops cookies or partitions iframe localStorage
+//   - HTML callback trampoline writes token directly into localStorage + BroadcastChannel and redirects cleanly
+//   - Full backward-compatible POST /api/mcp-oauth (`prepare`, `exchange`, `refresh`)
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const DEFAULT_YUKI_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
+const ANIMATES_MCP_PREFIX = 'https://mcp.animates.ai/mcp/';
+const ANIMATES_TOKEN_ENDPOINT = 'https://api.animates.ai/api/auth/oauth2/token';
 const PKCE_COOKIE_NAME = 'animate_mcp_pkce';
 const PKCE_TTL_MS = 20 * 60 * 1000;
 
@@ -17,28 +20,23 @@ interface ApiRequest extends IncomingMessage {
   originalUrl?: string;
 }
 
-interface SealedPkcePayload {
-  /** CSRF nonce */
+/** Compact serialized PKCE payload (~120 bytes plaintext -> ~215 chars sealed base64url). */
+interface CompactSealedPayload {
+  /** CSRF nonce (8 bytes b64url) */
   n: string;
-  /** PKCE code_verifier */
+  /** PKCE code_verifier (32 bytes b64url) */
   v: string;
   /** OAuth client_id */
   c: string;
-  /** OAuth token_endpoint */
-  t: string;
-  /** Registered redirect_uri */
-  d: string;
-  /** MCP server URL */
+  /** Token endpoint (omitted when equal to ANIMATES_TOKEN_ENDPOINT) */
+  t?: string;
+  /** MCP URL (short companion slug when under https://mcp.animates.ai/mcp/) */
   m: string;
-  /** OAuth resource */
-  r: string;
-  /** Companion display name */
-  a: string;
-  /** App returnTo URL */
-  u: string;
-  /** Backend origin */
-  b: string;
-  /** Expiry epoch ms */
+  /** Companion display name (omitted when 'Yuki') */
+  a?: string;
+  /** Return URL (omitted when `${origin}/`) */
+  u?: string;
+  /** Expiry epoch seconds */
   e: number;
 }
 
@@ -55,6 +53,9 @@ interface DiscoveryRegistrationResult {
   resource: string;
   scope: string;
 }
+
+const dcrCache = new Map<string, { res: DiscoveryRegistrationResult; at: number }>();
+const DCR_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function setCors(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -88,34 +89,33 @@ function deriveSealKey(host: string): Buffer {
     process.env.GEMINI_API_KEY,
     process.env.VERCEL_PROJECT_PRODUCTION_URL,
     host,
-    'animate-mcp-oauth-pkce-v2',
+    'animate-mcp-oauth-pkce-v3',
   ]
     .filter((v): v is string => Boolean(v && v.trim()))
     .join('|');
   return createHash('sha256').update(seed).digest();
 }
 
-function sealPkcePayload(payload: SealedPkcePayload, key: Buffer): string {
+function sealPkcePayload(payload: CompactSealedPayload, key: Buffer): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return `${base64UrlEncode(iv)}.${base64UrlEncode(tag)}.${base64UrlEncode(encrypted)}`;
+  return base64UrlEncode(Buffer.concat([iv, tag, encrypted]));
 }
 
-function unsealPkcePayload(raw: string, key: Buffer): SealedPkcePayload | null {
+function unsealPkcePayload(raw: string, key: Buffer): CompactSealedPayload | null {
   try {
-    const parts = raw.split('.');
-    if (parts.length !== 3) return null;
-    const iv = base64UrlDecode(parts[0]);
-    const tag = base64UrlDecode(parts[1]);
-    const ciphertext = base64UrlDecode(parts[2]);
-    if (iv.length !== 12 || tag.length !== 16) return null;
+    const packed = base64UrlDecode(raw);
+    if (packed.length < 29) return null;
+    const iv = packed.subarray(0, 12);
+    const tag = packed.subarray(12, 28);
+    const ciphertext = packed.subarray(28);
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return JSON.parse(decrypted.toString('utf8')) as SealedPkcePayload;
+    return JSON.parse(decrypted.toString('utf8')) as CompactSealedPayload;
   } catch {
     return null;
   }
@@ -202,6 +202,22 @@ function normalizeMcpUrl(raw: string): string {
   return parsed.toString();
 }
 
+function encodeMcpShort(mcpUrl: string): string {
+  return mcpUrl.startsWith(ANIMATES_MCP_PREFIX) ? mcpUrl.slice(ANIMATES_MCP_PREFIX.length) : mcpUrl;
+}
+
+function decodeMcpShort(short: string): string {
+  return /^https?:\/\//i.test(short) ? short : `${ANIMATES_MCP_PREFIX}${short}`;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function safeJsonForScript(obj: unknown): string {
+  return JSON.stringify(obj).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+}
+
 function redirectWithHash(
   res: ServerResponse,
   returnTo: string,
@@ -216,6 +232,60 @@ function redirectWithHash(
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Location', location);
   res.end();
+}
+
+function sendOAuthSuccessTrampoline(
+  res: ServerResponse,
+  bundle: Record<string, unknown>,
+  returnTo: string,
+  sameOrigin: boolean,
+  clearCookie: string,
+): void {
+  const cleanReturn = returnTo.split('#')[0];
+  const targetUrl = sameOrigin
+    ? cleanReturn
+    : `${cleanReturn}#animate_oauth=${encodeURIComponent(base64UrlEncode(JSON.stringify(bundle)))}`;
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Signed in to Animate</title>
+  <style>
+    body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#050611;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:24px;text-align:center}
+    .card{max-width:380px;background:#0c1026;border:1px solid rgba(52,211,153,.35);border-radius:16px;padding:24px}
+    a{display:inline-block;margin-top:16px;padding:10px 18px;border-radius:10px;background:#34d399;color:#020617;font-weight:600;text-decoration:none}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 8px;color:#fff;font-size:18px">Signed in to Animates.ai</h2>
+    <p style="margin:0;font-size:13px;color:#94a3b8">Connecting Yuki and returning to Animate…</p>
+    <a id="go" href="${escapeHtml(targetUrl)}">Open Animate Now</a>
+  </div>
+  <script>
+    (function(){
+      var bundle = ${safeJsonForScript(bundle)};
+      try { localStorage.setItem('animate.mcp.oauth.token', JSON.stringify(bundle)); } catch (e) {}
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          var ch = new BroadcastChannel('animate-mcp-oauth-sync');
+          ch.postMessage({ type: 'oauth-token', bundle: bundle });
+          ch.close();
+        }
+      } catch (e) {}
+      window.location.replace(${safeJsonForScript(targetUrl)});
+    })();
+  </script>
+</body>
+</html>`;
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Set-Cookie', clearCookie);
+  res.end(html);
 }
 
 async function parseJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
@@ -279,6 +349,12 @@ async function discoverAndRegisterOAuth(
   const parsedRedirect = new URL(redirectUri);
   if (parsedRedirect.protocol !== 'http:' && parsedRedirect.protocol !== 'https:') {
     throw new Error('Valid http(s) redirectUri is required.');
+  }
+
+  const cacheKey = `${mcpUrl}|${redirectUri}`;
+  const cached = dcrCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < DCR_CACHE_TTL_MS) {
+    return cached.res;
   }
 
   const parsedMcp = new URL(mcpUrl);
@@ -345,13 +421,15 @@ async function discoverAndRegisterOAuth(
       ? rm.scopes_supported
       : ['mcp:connect:yuki', 'mcp:ask', 'mcp:say', 'mcp:events', 'offline_access'];
 
-  return {
+  const result: DiscoveryRegistrationResult = {
     authorizationEndpoint: asMeta.authorization_endpoint,
     tokenEndpoint: asMeta.token_endpoint,
     clientId: reg.client_id,
     resource: rm.resource || mcpUrl,
     scope: scopes.join(' '),
   };
+  dcrCache.set(cacheKey, { res: result, at: Date.now() });
+  return result;
 }
 
 async function postTokenEndpoint(
@@ -405,26 +483,22 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       try {
         const mcpUrl = normalizeMcpUrl(rawMcpUrl);
         const prep = await discoverAndRegisterOAuth(mcpUrl, callbackUri);
-        const nonce = base64UrlEncode(randomBytes(12));
+        const nonce = base64UrlEncode(randomBytes(8));
         const codeVerifier = base64UrlEncode(randomBytes(32));
         const codeChallenge = base64UrlEncode(createHash('sha256').update(codeVerifier).digest());
 
-        const sealedState = sealPkcePayload(
-          {
-            n: nonce,
-            v: codeVerifier,
-            c: prep.clientId,
-            t: prep.tokenEndpoint,
-            d: callbackUri,
-            m: mcpUrl,
-            r: prep.resource,
-            a: companionName,
-            u: returnTo,
-            b: origin,
-            e: Date.now() + PKCE_TTL_MS,
-          },
-          sealKey,
-        );
+        const compactPayload: CompactSealedPayload = {
+          n: nonce,
+          v: codeVerifier,
+          c: prep.clientId,
+          m: encodeMcpShort(mcpUrl),
+          e: Math.floor((Date.now() + PKCE_TTL_MS) / 1000),
+        };
+        if (prep.tokenEndpoint !== ANIMATES_TOKEN_ENDPOINT) compactPayload.t = prep.tokenEndpoint;
+        if (companionName !== 'Yuki') compactPayload.a = companionName;
+        if (returnTo !== `${origin}/`) compactPayload.u = returnTo;
+
+        const sealedState = sealPkcePayload(compactPayload, sealKey);
 
         const authUrl = new URL(prep.authorizationEndpoint);
         authUrl.searchParams.set('response_type', 'code');
@@ -456,7 +530,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     const oauthErrDesc = reqUrl.searchParams.get('error_description');
 
     const sealed = state ? unsealPkcePayload(state, sealKey) : null;
-    const returnTo = sealed ? sanitizeReturnTo(sealed.u, origin) : `${origin}/`;
+    const returnTo = sealed?.u ? sanitizeReturnTo(sealed.u, origin) : `${origin}/`;
 
     if (oauthErr) {
       const desc = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
@@ -480,7 +554,6 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
-    // If the CSRF cookie arrived, verify it matches the sealed nonce (tolerates iOS/WebView dropping the cookie)
     const cookies = parseCookies(req.headers.cookie);
     const cookieNonce = cookies[PKCE_COOKIE_NAME];
     if (cookieNonce && cookieNonce !== sealed.n) {
@@ -488,7 +561,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
-    if (Date.now() > sealed.e) {
+    if (Date.now() > sealed.e * 1000) {
       redirectWithHash(
         res,
         returnTo,
@@ -499,17 +572,21 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       return;
     }
 
+    const mcpUrl = decodeMcpShort(sealed.m);
+    const tokenEndpoint = sealed.t || ANIMATES_TOKEN_ENDPOINT;
+    const companionName = sealed.a || 'Yuki';
+
     try {
       const form = new URLSearchParams({
         grant_type: 'authorization_code',
         client_id: sealed.c,
         code,
         code_verifier: sealed.v,
-        redirect_uri: sealed.d,
+        redirect_uri: callbackUri,
+        resource: mcpUrl,
       });
-      if (sealed.r) form.set('resource', sealed.r);
 
-      const { status, data } = await postTokenEndpoint(sealed.t, form);
+      const { status, data } = await postTokenEndpoint(tokenEndpoint, form);
       const accessToken = typeof data.access_token === 'string' ? data.access_token.trim() : '';
       if (status < 200 || status >= 300 || !accessToken) {
         const errDetail =
@@ -521,22 +598,22 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       }
 
       const expiresIn = typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 3600;
+      const sameOrigin = new URL(returnTo).origin.toLowerCase() === origin.toLowerCase();
       const bundle = {
         accessToken,
         refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
         expiresAt: Date.now() + expiresIn * 1000,
         scope: typeof data.scope === 'string' ? data.scope : undefined,
         clientId: sealed.c,
-        tokenEndpoint: sealed.t,
-        resource: sealed.r,
-        mcpUrl: sealed.m,
-        companionName: sealed.a,
-        backendUrl: sealed.b,
+        tokenEndpoint,
+        resource: mcpUrl,
+        mcpUrl,
+        companionName,
+        backendUrl: sameOrigin ? undefined : origin,
         savedAt: Date.now(),
       };
 
-      const encoded = base64UrlEncode(JSON.stringify(bundle));
-      redirectWithHash(res, returnTo, 'animate_oauth', encoded, clearCookie);
+      sendOAuthSuccessTrampoline(res, bundle, returnTo, sameOrigin, clearCookie);
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OAuth token exchange failed.';
@@ -545,7 +622,6 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     }
   }
 
-  // JSON POST API (prepare, exchange, refresh)
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Use GET or POST /api/mcp-oauth.' });
     return;
