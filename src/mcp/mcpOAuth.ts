@@ -1,6 +1,7 @@
 // Official MCP OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 9728 / RFC 8414 / RFC 7591)
 // Pre-engineered for https://mcp.animates.ai/mcp/yuki and any OAuth 2.1 MCP connector!
-// Includes persistent session storage, deduplicated silent refresh, cross-tab sync, and Vercel backend auto-linking.
+// Includes server-assisted HttpOnly-cookie redirect flow (immune to iOS popup blocking & iframe storage partitioning),
+// persistent session storage, deduplicated silent refresh, cross-tab sync, and Vercel backend auto-linking.
 
 export const YUKI_DEFAULT_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
 
@@ -29,9 +30,12 @@ export interface OAuthTokenBundle {
 
 export interface BackendHealthInfo {
   ok: boolean;
+  mcpOAuthRedirect: boolean;
   yukiServerAuth: boolean;
   yukiMcpUrl?: string;
   yukiMcpName?: string;
+  /** Present when health succeeded by falling back to same-origin (e.g. saved backendUrl was stale). */
+  fallbackToSameOrigin?: boolean;
 }
 
 interface PendingOAuthSession {
@@ -46,18 +50,36 @@ interface PendingOAuthSession {
   createdAt: number;
 }
 
+export interface OAuthCompletionResult {
+  bundle: OAuthTokenBundle;
+  mcpUrl: string;
+  companionName: string;
+  backendUrl?: string;
+}
+
 const PENDING_KEY = 'animate.mcp.oauth.pending';
 const TOKEN_KEY = 'animate.mcp.oauth.token';
 const BACKEND_URL_KEY = 'animate.vercel.backendUrl';
 const AUTH_CHANNEL_NAME = 'animate-mcp-oauth-sync';
 
 let activeRefreshPromise: Promise<OAuthTokenBundle | null> | null = null;
+let activeCallbackPromise: Promise<OAuthCompletionResult | null> | null = null;
 
 export function normalizeBackendUrl(backendUrl?: string): string {
-  const raw = backendUrl?.trim().replace(/\/+$/, '') ?? '';
+  const raw = backendUrl?.trim() ?? '';
   if (!raw) return '';
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return `https://${raw}`;
+  const withProto = /^https?:\/\//i.test(raw)
+    ? raw
+    : /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(raw)
+      ? `http://${raw}`
+      : `https://${raw}`;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin;
+  } catch {
+    return withProto.replace(/\/+$/, '');
+  }
 }
 
 export function resolveApiUrl(path: string, backendUrl?: string): string {
@@ -75,6 +97,10 @@ export function loadSavedBackendUrl(): string {
 
 export function saveBackendUrl(backendUrl?: string): void {
   try {
+    if (backendUrl === '') {
+      localStorage.removeItem(BACKEND_URL_KEY);
+      return;
+    }
     const clean = normalizeBackendUrl(backendUrl);
     if (clean) localStorage.setItem(BACKEND_URL_KEY, clean);
   } catch {
@@ -104,28 +130,48 @@ export function consumeBackendUrlFromQuery(): string | null {
   }
 }
 
-export async function probeBackendHealth(backendUrl?: string): Promise<BackendHealthInfo> {
+async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo> {
   try {
-    const res = await fetch(resolveApiUrl('/api/health', backendUrl), { method: 'GET' });
+    const res = await fetch(resolveApiUrl('/api/health', backendUrl), {
+      method: 'GET',
+      cache: 'no-store',
+    });
     const ct = res.headers.get('content-type') ?? '';
     if (!res.ok || !ct.includes('application/json')) {
-      return { ok: false, yukiServerAuth: false };
+      return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false };
     }
     const data = (await res.json()) as {
       ok?: boolean;
+      mcpOAuthRedirect?: boolean;
       yukiServerAuth?: boolean;
       yukiMcpUrl?: string;
       yukiMcpName?: string;
     };
     return {
       ok: Boolean(data.ok),
+      mcpOAuthRedirect: Boolean(data.mcpOAuthRedirect),
       yukiServerAuth: Boolean(data.yukiServerAuth),
       yukiMcpUrl: typeof data.yukiMcpUrl === 'string' ? data.yukiMcpUrl : undefined,
       yukiMcpName: typeof data.yukiMcpName === 'string' ? data.yukiMcpName : undefined,
     };
   } catch {
-    return { ok: false, yukiServerAuth: false };
+    return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false };
   }
+}
+
+export async function probeBackendHealth(backendUrl?: string): Promise<BackendHealthInfo> {
+  const clean = normalizeBackendUrl(backendUrl);
+  const primary = await fetchSingleHealth(clean || undefined);
+  if (primary.ok) return primary;
+
+  // If a saved/pasted external backend URL is stale or unreachable, check if the current origin IS a live backend!
+  if (clean && typeof window !== 'undefined' && clean.toLowerCase() !== window.location.origin.toLowerCase()) {
+    const sameOrigin = await fetchSingleHealth(undefined);
+    if (sameOrigin.ok) {
+      return { ...sameOrigin, fallbackToSameOrigin: true };
+    }
+  }
+  return primary;
 }
 
 export async function checkBackendHealth(backendUrl?: string): Promise<boolean> {
@@ -137,6 +183,20 @@ function base64Url(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeBase64UrlJson<T>(raw: string): T | null {
+  try {
+    const normalized = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+    const bin = atob(normalized + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const json = new TextDecoder().decode(bytes);
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
 }
 
 async function createPkcePair(): Promise<{ verifier: string; challenge: string }> {
@@ -169,12 +229,16 @@ async function postOAuthProxy(
   const ct = res.headers.get('content-type') ?? '';
   if (!ct.includes('application/json')) {
     throw new Error(
-      'You are on the static preview host, which only serves static files and cannot run the OAuth backend (/api/mcp-oauth). Tap "Deploy Backend on Vercel" below (30 sec, free) or run `npm run dev` locally to sign in to Animates.ai!',
+      'You are on the static preview host, which only serves static files and cannot run the OAuth backend (/api/mcp-oauth). Tap "Deploy Backend on Vercel" below (30 sec, free) or paste your Vercel URL to sign in to Animates.ai!',
     );
   }
   const data = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(String(data.error || `OAuth ${action} failed (HTTP ${res.status})`));
+    const detail =
+      typeof data.error_description === 'string' && data.error_description.trim()
+        ? `${String(data.error || 'OAuth error')}: ${data.error_description}`
+        : String(data.error || `OAuth ${action} failed (HTTP ${res.status})`);
+    throw new Error(detail);
   }
   return data;
 }
@@ -207,7 +271,12 @@ export function saveOAuthToken(bundle: OAuthTokenBundle | null): void {
     } else {
       const enriched: OAuthTokenBundle = { ...bundle, savedAt: bundle.savedAt ?? Date.now() };
       localStorage.setItem(TOKEN_KEY, JSON.stringify(enriched));
-      if (enriched.backendUrl) saveBackendUrl(enriched.backendUrl);
+      if (enriched.backendUrl) {
+        const cleanBackend = normalizeBackendUrl(enriched.backendUrl);
+        if (cleanBackend && cleanBackend.toLowerCase() !== window.location.origin.toLowerCase()) {
+          saveBackendUrl(cleanBackend);
+        }
+      }
     }
   } catch {
     // ignore storage limits
@@ -283,92 +352,187 @@ export function buildVercelEnvSnippet(
 }
 
 /**
+ * Builds the synchronous server-assisted OAuth start URL (`/api/mcp-oauth?action=start&...`).
+ * Opening this URL directly requires zero prior async `fetch`, so iOS Safari never blocks popups
+ * and PKCE state lives safely in an HttpOnly SameSite=Lax cookie on the backend!
+ */
+export function buildServerOAuthStartUrl(opts: {
+  mcpUrl: string;
+  companionName?: string;
+  backendUrl?: string;
+  returnTo?: string;
+}): string {
+  const cleanMcp = (opts.mcpUrl.trim() || YUKI_DEFAULT_MCP_URL).replace(/\/+$/, '');
+  const base = resolveApiUrl('/api/mcp-oauth', opts.backendUrl);
+  const full = new URL(base, window.location.origin);
+  full.searchParams.set('action', 'start');
+  full.searchParams.set('mcpUrl', cleanMcp);
+  full.searchParams.set('companionName', opts.companionName?.trim() || 'Yuki');
+  full.searchParams.set('returnTo', opts.returnTo || `${window.location.origin}${window.location.pathname}`);
+  return full.toString();
+}
+
+/**
  * Starts full MCP OAuth 2.1 + PKCE + Dynamic Client Registration flow:
- * 1. Discovers Protected Resource Metadata + Auth Server Metadata
- * 2. Dynamically registers Animate as a public PKCE client
- * 3. Redirects user cleanly to Animates.ai consent page
+ * - Preferred path (when backend supports `mcpOAuthRedirect`): navigates synchronously to
+ *   `GET /api/mcp-oauth?action=start`, which performs discovery + DCR + sets a sealed HttpOnly
+ *   SameSite=Lax PKCE cookie + redirects to Animates.ai, then exchanges the code server-side.
+ *   This eliminates iOS popup blocking, iframe storage partitioning, and StrictMode double-exchange!
+ * - Fallback path (for older Vercel deploys): uses `POST /api/mcp-oauth` (`prepare` -> `exchange`).
  */
 export async function startMcpOAuthFlow(
   mcpUrl: string,
   companionName = 'Yuki',
   backendUrl?: string,
-): Promise<{ authUrl: string; openedExternally: boolean }> {
+  opts?: { preferServerRedirect?: boolean },
+): Promise<{ authUrl: string; openedExternally: boolean; popupBlocked: boolean }> {
   const inIframe = window.self !== window.top;
   const cleanBackend = normalizeBackendUrl(backendUrl);
-  // Keep redirectUri on the current origin so localStorage PKCE verifier matches when Animates.ai redirects back!
+  const cleanMcp = (mcpUrl.trim() || YUKI_DEFAULT_MCP_URL).replace(/\/+$/, '');
+
+  // Preferred zero-await server-assisted flow (synchronous user-gesture navigation!)
+  if (opts?.preferServerRedirect) {
+    const startUrl = buildServerOAuthStartUrl({
+      mcpUrl: cleanMcp,
+      companionName,
+      backendUrl: cleanBackend || undefined,
+    });
+    if (inIframe) {
+      const popup = window.open(startUrl, '_blank');
+      return { authUrl: startUrl, openedExternally: true, popupBlocked: !popup };
+    }
+    window.location.assign(startUrl);
+    return { authUrl: startUrl, openedExternally: false, popupBlocked: false };
+  }
+
+  // Fallback client-PKCE flow (for legacy backends without GET /api/mcp-oauth?action=start)
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
+  const preOpenedPopup = inIframe ? window.open('', '_blank') : null;
 
-  const { verifier, challenge } = await createPkcePair();
-  const stateBytes = new Uint8Array(16);
-  crypto.getRandomValues(stateBytes);
-  const state = base64Url(stateBytes);
+  try {
+    const { verifier, challenge } = await createPkcePair();
+    const stateBytes = new Uint8Array(16);
+    crypto.getRandomValues(stateBytes);
+    const state = base64Url(stateBytes);
 
-  const prep = await postOAuthProxy(
-    'prepare',
-    {
-      mcpUrl: mcpUrl.trim(),
+    const prep = await postOAuthProxy(
+      'prepare',
+      {
+        mcpUrl: cleanMcp,
+        redirectUri,
+      },
+      cleanBackend || undefined,
+    );
+
+    const authorizationEndpoint = String(prep.authorizationEndpoint || '');
+    const tokenEndpoint = String(prep.tokenEndpoint || '');
+    const clientId = String(prep.clientId || '');
+    const scope = String(prep.scope || 'mcp:connect:yuki mcp:ask mcp:say mcp:events offline_access');
+    const resource = String(prep.resource || cleanMcp);
+
+    if (!authorizationEndpoint || !tokenEndpoint || !clientId) {
+      throw new Error('Incomplete OAuth 2.1 discovery response from MCP authorization server.');
+    }
+
+    const pending: PendingOAuthSession = {
+      state,
+      codeVerifier: verifier,
+      clientId,
+      tokenEndpoint,
       redirectUri,
-    },
-    cleanBackend || undefined,
-  );
+      mcpUrl: cleanMcp,
+      companionName,
+      backendUrl: cleanBackend || undefined,
+      createdAt: Date.now(),
+    };
+    localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    try {
+      sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    } catch {
+      // ignore sessionStorage errors
+    }
 
-  const authorizationEndpoint = String(prep.authorizationEndpoint || '');
-  const tokenEndpoint = String(prep.tokenEndpoint || '');
-  const clientId = String(prep.clientId || '');
-  const scope = String(prep.scope || 'mcp:connect:yuki mcp:ask mcp:say mcp:events offline_access');
-  const resource = String(prep.resource || mcpUrl.trim());
+    const authUrl = new URL(authorizationEndpoint);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('scope', scope);
+    authUrl.searchParams.set('state', state);
+    authUrl.searchParams.set('code_challenge', challenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    authUrl.searchParams.set('resource', resource);
 
-  if (!authorizationEndpoint || !tokenEndpoint || !clientId) {
-    throw new Error('Incomplete OAuth 2.1 discovery response from MCP authorization server.');
+    const finalUrl = authUrl.toString();
+
+    if (inIframe) {
+      if (preOpenedPopup && !preOpenedPopup.closed) {
+        preOpenedPopup.location.href = finalUrl;
+        return { authUrl: finalUrl, openedExternally: true, popupBlocked: false };
+      }
+      const popup = window.open(finalUrl, '_blank');
+      return { authUrl: finalUrl, openedExternally: true, popupBlocked: !popup };
+    }
+
+    window.location.assign(finalUrl);
+    return { authUrl: finalUrl, openedExternally: false, popupBlocked: false };
+  } catch (err) {
+    if (preOpenedPopup && !preOpenedPopup.closed) {
+      preOpenedPopup.close();
+    }
+    throw err;
   }
-
-  const pending: PendingOAuthSession = {
-    state,
-    codeVerifier: verifier,
-    clientId,
-    tokenEndpoint,
-    redirectUri,
-    mcpUrl: mcpUrl.trim(),
-    companionName,
-    backendUrl: cleanBackend || undefined,
-    createdAt: Date.now(),
-  };
-  // Persist in localStorage (not sessionStorage!) so mobile & WebView redirects never wipe PKCE state
-  localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-
-  const authUrl = new URL(authorizationEndpoint);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('scope', scope);
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('code_challenge', challenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-  authUrl.searchParams.set('resource', resource);
-
-  const finalUrl = authUrl.toString();
-
-  // mcp.animates.ai sets X-Frame-Options: SAMEORIGIN — if running inside an iframe,
-  // open in a top-level tab instead of navigating the iframe!
-  if (inIframe) {
-    window.open(finalUrl, '_blank', 'noopener');
-    return { authUrl: finalUrl, openedExternally: true };
-  }
-
-  window.location.assign(finalUrl);
-  return { authUrl: finalUrl, openedExternally: false };
 }
 
-/**
- * Checks if the current URL contains an OAuth 2.1 `?code=...&state=...` callback,
- * exchanges it via PKCE for a real Bearer + Refresh token, and cleans the URL bar.
- */
-export async function completeMcpOAuthIfPresent(): Promise<{
-  bundle: OAuthTokenBundle;
-  mcpUrl: string;
-  companionName: string;
-  backendUrl?: string;
-} | null> {
+function stripOAuthParamsFromUrl(): void {
+  try {
+    const url = new URL(window.location.href);
+    for (const k of ['code', 'state', 'error', 'error_description', 'iss']) {
+      url.searchParams.delete(k);
+    }
+    if (url.hash.startsWith('#animate_oauth=') || url.hash.startsWith('#animate_oauth_error=')) {
+      url.hash = '';
+    }
+    window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
+}
+
+async function runCompleteMcpOAuthIfPresent(): Promise<OAuthCompletionResult | null> {
+  // 1. Check server-assisted OAuth hash callback (`#animate_oauth=...` or `#animate_oauth_error=...`)
+  const rawHash = window.location.hash || '';
+  if (rawHash.startsWith('#animate_oauth_error=')) {
+    const errMsg = decodeURIComponent(rawHash.slice('#animate_oauth_error='.length)) || 'Animates.ai sign-in failed.';
+    stripOAuthParamsFromUrl();
+    throw new Error(errMsg);
+  }
+  if (rawHash.startsWith('#animate_oauth=')) {
+    const encoded = decodeURIComponent(rawHash.slice('#animate_oauth='.length));
+    stripOAuthParamsFromUrl();
+    const parsed = decodeBase64UrlJson<OAuthTokenBundle>(encoded);
+    if (!parsed?.accessToken) {
+      throw new Error('OAuth callback returned an invalid session payload. Please tap Sign In again.');
+    }
+    const cleanBackend =
+      parsed.backendUrl &&
+      normalizeBackendUrl(parsed.backendUrl).toLowerCase() !== window.location.origin.toLowerCase()
+        ? normalizeBackendUrl(parsed.backendUrl)
+        : undefined;
+    const bundle: OAuthTokenBundle = {
+      ...parsed,
+      backendUrl: cleanBackend,
+      savedAt: parsed.savedAt ?? Date.now(),
+    };
+    saveOAuthToken(bundle);
+    return {
+      bundle,
+      mcpUrl: bundle.mcpUrl || YUKI_DEFAULT_MCP_URL,
+      companionName: bundle.companionName || 'Yuki',
+      backendUrl: cleanBackend,
+    };
+  }
+
+  // 2. Check legacy query callback (`?code=...&state=...` or `?error=...`)
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
   const state = params.get('state');
@@ -376,30 +540,35 @@ export async function completeMcpOAuthIfPresent(): Promise<{
 
   if (errParam) {
     const desc = params.get('error_description') || errParam;
-    window.history.replaceState({}, document.title, window.location.pathname);
+    stripOAuthParamsFromUrl();
     throw new Error(`MCP OAuth sign-in declined: ${desc}`);
   }
 
   if (!code || !state) return null;
 
   const rawPending = localStorage.getItem(PENDING_KEY) ?? sessionStorage.getItem(PENDING_KEY);
-  localStorage.removeItem(PENDING_KEY);
-  sessionStorage.removeItem(PENDING_KEY);
-  window.history.replaceState({}, document.title, window.location.pathname);
+  stripOAuthParamsFromUrl();
 
   if (!rawPending) {
     throw new Error(
-      'OAuth sign-in returned a code, but the PKCE session was on a different domain/tab. Open your Vercel URL directly in Safari/Chrome and tap "Sign in with Animates.ai" there!',
+      'OAuth sign-in returned a code, but the PKCE session was in a different browser tab. Tap "Sign in with Animates.ai" again to use the upgraded cookie-backed flow!',
     );
   }
 
   const pending = JSON.parse(rawPending) as PendingOAuthSession;
   if (pending.state !== state) {
+    localStorage.removeItem(PENDING_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
     throw new Error('OAuth state mismatch — aborted for security.');
   }
   if (pending.createdAt && Date.now() - pending.createdAt > 20 * 60 * 1000) {
+    localStorage.removeItem(PENDING_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
     throw new Error('OAuth PKCE session expired after 20 minutes. Tap Sign In again.');
   }
+
+  localStorage.removeItem(PENDING_KEY);
+  sessionStorage.removeItem(PENDING_KEY);
 
   const data = await postOAuthProxy(
     'exchange',
@@ -438,6 +607,18 @@ export async function completeMcpOAuthIfPresent(): Promise<{
     companionName: pending.companionName,
     backendUrl: pending.backendUrl,
   };
+}
+
+/**
+ * Checks if the current URL contains an OAuth 2.1 callback (`#animate_oauth=...` or `?code=...&state=...`),
+ * persists the token bundle, and cleans the URL bar. Deduplicated so React StrictMode double-mounts
+ * never race or lose the OAuth code.
+ */
+export function completeMcpOAuthIfPresent(): Promise<OAuthCompletionResult | null> {
+  if (!activeCallbackPromise) {
+    activeCallbackPromise = runCompleteMcpOAuthIfPresent();
+  }
+  return activeCallbackPromise;
 }
 
 /**
