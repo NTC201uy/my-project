@@ -592,6 +592,18 @@
       "created_at": "2026-12-10T06:49:35.394Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "4e47a4a7-f5ca-45e4-8278-e9e2d43c3817",
+      "role": "agent",
+      "content": "Made `api/health.ts`, `api/mcp-oauth.ts`, and `api/mcp-proxy.ts` 100% self-contained (zero cross-folder imports for Vercel), added stateless AES-256-GCM sealed `state` so sign-in succeeds even if iOS/WebViews drop cookies, and added exact `/api/health` diagnostics. Running the production build now and will test end-to-end once it finishes.\nFound and fixed two more issues that were breaking sign-in on Vercel and iOS:\n\n### What Was Fixed\n1. **Removed all cross-folder imports from Vercel sign-in API routes** ([api/health.ts](https://github.com/NTC201uy/my-project/blob/main/api/health.ts), [api/mcp-oauth.ts](https://github.com/NTC201uy/my-project/blob/main/api/mcp-oauth.ts), [api/mcp-proxy.ts](https://github.com/NTC201uy/my-project/blob/main/api/mcp-proxy.ts))\n   - Comparing against your Dec 7 version (when sign-in worked on Vercel), all three routes originally had **zero** `../shared/` imports. Adding `../shared/...` broke `@vercel/node` because root [tsconfig.json](https://github.com/NTC201uy/my-project/blob/main/tsconfig.json) has no `compilerOptions` while `package.json` uses `\"type\": \"module\"`.\n   - All three routes are now **100% self-contained** (only Node built-ins `node:http` and `node:crypto`), eliminating any Vercel serverless module-resolution crash.\n2. **Stateless, Cookie-Free PKCE Fallback** ([api/mcp-oauth.ts](https://github.com/NTC201uy/my-project/blob/main/api/mcp-oauth.ts), [shared/mcpOAuthServer.ts](https://github.com/NTC201uy/my-project/blob/main/shared/mcpOAuthServer.ts))\n   - Sealed the PKCE session inside an AES-256-GCM encrypted OAuth `state` parameter in addition to the `HttpOnly; SameSite=Lax` cookie—so sign-in now still completes even if iOS Safari / WKWebView drops cookies during the Animates.ai redirect chain.\n3. **Exact Backend Diagnostics in Settings** ([src/mcp/mcpOAuth.ts](https://github.com/NTC201uy/my-project/blob/main/src/mcp/mcpOAuth.ts), [src/state/useAnimateCore.ts](https://github.com/NTC201uy/my-project/blob/main/src/state/useAnimateCore.ts), [src/ui/SettingsModal.tsx](https://github.com/NTC201uy/my-project/blob/main/src/ui/SettingsModal.tsx), [src/App.tsx](https://github.com/NTC201uy/my-project/blob/main/src/App.tsx))\n   - `/api/health` failures now display the exact HTTP status & reason (e.g., `401/403` Vercel Deployment Protection, `404`, `500`, or network error) right inside **Settings → Yuki MCP**.\n\n### Verification\n- `npm run build` passed with 0 errors and published the updated preview bundle.\n- Compiled and tested standalone `api/health.js`, `api/mcp-oauth.js`, and `api/mcp-proxy.js` (0 relative imports) live against `https://mcp.animates.ai/mcp/yuki`, including cookie-dropped callback exchange, CSRF rejection, and `POST prepare`.\n\nGive Vercel ~30 seconds to finish deploying the push, then try signing in again here (or on your Vercel URL):\nhttps://antigravity.luch.dev/site/84d94833-dd32-47a5-b4f0-bb757f64920d/2bb2c5178ffaa98e7cde0551/\n\nIf it still fails, let me know the exact message shown in the banner inside **Settings → Yuki MCP** and I'll fix it right away.",
+      "status": "completed",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "0e8d4428-93e1-4c15-8180-243c138a0525",
+      "created_at": "2026-12-10T06:55:26.303Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
