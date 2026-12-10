@@ -511,7 +511,9 @@ export default function App() {
         autoConnectingYuki={core.autoConnectingYuki}
         oauthBundle={core.oauthBundle}
         oauthFeedback={core.oauthFeedback}
+        oauthFeedbackTone={core.oauthFeedbackTone}
         oauthAuthUrl={core.oauthAuthUrl}
+        onRecheckBackend={core.recheckBackendHealth}
         onConnectYuki={core.connectYukiMcp}
         onStartYukiOAuth={core.startYukiOAuthSignIn}
         onDisconnectYuki={core.disconnectYukiMcp}

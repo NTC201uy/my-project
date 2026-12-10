@@ -29,7 +29,9 @@ export default function SettingsModal({
   autoConnectingYuki,
   oauthBundle,
   oauthFeedback,
+  oauthFeedbackTone = 'info',
   oauthAuthUrl,
+  onRecheckBackend,
   onConnectYuki,
   onStartYukiOAuth,
   onDisconnectYuki,
@@ -59,7 +61,9 @@ export default function SettingsModal({
   autoConnectingYuki: boolean;
   oauthBundle: OAuthTokenBundle | null;
   oauthFeedback: string | null;
+  oauthFeedbackTone?: 'info' | 'error';
   oauthAuthUrl: string | null;
+  onRecheckBackend?: () => Promise<boolean>;
   onConnectYuki: () => Promise<YukiMcpStatus>;
   onStartYukiOAuth: () => Promise<void>;
   onDisconnectYuki: () => void;
@@ -81,6 +85,7 @@ export default function SettingsModal({
   const [tab, setTab] = useState<TabId>(initialTab);
   const [connecting, setConnecting] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [checkingBackend, setCheckingBackend] = useState(false);
   const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
   const vrmRef = useRef<HTMLInputElement | null>(null);
 
@@ -162,7 +167,9 @@ export default function SettingsModal({
                 className={`rounded-xl border p-3 text-[11px] ${
                   backendOnline
                     ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
-                    : 'border-amber-400/35 bg-amber-500/10 text-amber-100'
+                    : backendOnline === null
+                      ? 'border-sky-400/30 bg-sky-500/10 text-sky-100'
+                      : 'border-amber-400/35 bg-amber-500/10 text-amber-100'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 font-semibold">
@@ -170,8 +177,10 @@ export default function SettingsModal({
                     {backendOnline
                       ? yukiServerAuth
                         ? '● Vercel Auto-Login Active — Zero Sign-In Needed'
-                        : '● Backend Bridge Online — Auto-Refresh OAuth Ready'
-                      : '○ Static Preview Mode — Link Your Vercel Backend Once'}
+                        : '● Backend Bridge Online — Sign-In Ready'
+                      : backendOnline === null
+                        ? '◌ Checking Backend Bridge…'
+                        : '○ Static Preview Mode — Link Your Vercel Backend Once'}
                   </span>
                 </div>
                 {backendOnline && (oauthBundle?.accessToken || yukiServerAuth) && (
@@ -183,7 +192,7 @@ export default function SettingsModal({
                         : 'Saved OAuth session active — Animate auto-connects Yuki on startup.'}
                   </p>
                 )}
-                {!backendOnline && (
+                {backendOnline === false && (
                   <div className="mt-1.5 space-y-2 text-amber-100/90">
                     <p>
                       <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>). Paste your Vercel URL below once and it stays saved permanently.
@@ -235,7 +244,13 @@ export default function SettingsModal({
               </button>
 
               {oauthFeedback && (
-                <div className="space-y-2 rounded-xl border border-rose-400/35 bg-rose-950/70 p-3 text-[11px] text-rose-100">
+                <div
+                  className={`space-y-2 rounded-xl border p-3 text-[11px] ${
+                    oauthFeedbackTone === 'error'
+                      ? 'border-rose-400/35 bg-rose-950/70 text-rose-100'
+                      : 'border-emerald-400/35 bg-emerald-950/50 text-emerald-100'
+                  }`}
+                >
                   <p>{oauthFeedback}</p>
                   {oauthAuthUrl && (
                     <a
@@ -281,13 +296,35 @@ export default function SettingsModal({
               )}
 
               <div className="space-y-1.5">
-                <input
-                  type="url"
-                  className={inputCls}
-                  placeholder="Your Vercel Backend URL (e.g. https://my-project.vercel.app)"
-                  value={settings.backendUrl}
-                  onChange={(e) => patch({ backendUrl: e.target.value })}
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="url"
+                    className={inputCls}
+                    placeholder="Your Vercel Backend URL (e.g. https://my-project.vercel.app)"
+                    value={settings.backendUrl}
+                    onChange={(e) => patch({ backendUrl: e.target.value })}
+                    onBlur={() => {
+                      const clean = normalizeBackendUrl(settings.backendUrl);
+                      if (clean && clean !== settings.backendUrl) patch({ backendUrl: clean });
+                    }}
+                  />
+                  {onRecheckBackend && (
+                    <button
+                      type="button"
+                      disabled={checkingBackend}
+                      onClick={async () => {
+                        setCheckingBackend(true);
+                        const clean = normalizeBackendUrl(settings.backendUrl);
+                        if (clean && clean !== settings.backendUrl) patch({ backendUrl: clean });
+                        await onRecheckBackend();
+                        setCheckingBackend(false);
+                      }}
+                      className="shrink-0 rounded-xl border border-white/15 bg-white/8 px-3 py-2 text-[11px] font-semibold text-white hover:bg-white/15 disabled:opacity-50"
+                    >
+                      {checkingBackend ? 'Testing…' : 'Test'}
+                    </button>
+                  )}
+                </div>
                 {settings.backendUrl.trim() && (
                   <a
                     href={normalizeBackendUrl(settings.backendUrl)}
