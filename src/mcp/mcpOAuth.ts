@@ -1,5 +1,6 @@
 // Official MCP OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 9728 / RFC 8414 / RFC 7591)
 // Pre-engineered for https://mcp.animates.ai/mcp/yuki and any OAuth 2.1 MCP connector!
+// Includes persistent session storage, deduplicated silent refresh, cross-tab sync, and Vercel backend auto-linking.
 
 export const YUKI_DEFAULT_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
 
@@ -20,6 +21,17 @@ export interface OAuthTokenBundle {
   clientId?: string;
   tokenEndpoint?: string;
   resource?: string;
+  mcpUrl?: string;
+  companionName?: string;
+  backendUrl?: string;
+  savedAt?: number;
+}
+
+export interface BackendHealthInfo {
+  ok: boolean;
+  yukiServerAuth: boolean;
+  yukiMcpUrl?: string;
+  yukiMcpName?: string;
 }
 
 interface PendingOAuthSession {
@@ -36,6 +48,10 @@ interface PendingOAuthSession {
 
 const PENDING_KEY = 'animate.mcp.oauth.pending';
 const TOKEN_KEY = 'animate.mcp.oauth.token';
+const BACKEND_URL_KEY = 'animate.vercel.backendUrl';
+const AUTH_CHANNEL_NAME = 'animate-mcp-oauth-sync';
+
+let activeRefreshPromise: Promise<OAuthTokenBundle | null> | null = null;
 
 export function normalizeBackendUrl(backendUrl?: string): string {
   const raw = backendUrl?.trim().replace(/\/+$/, '') ?? '';
@@ -49,16 +65,72 @@ export function resolveApiUrl(path: string, backendUrl?: string): string {
   return base ? `${base}${path}` : path;
 }
 
-export async function checkBackendHealth(backendUrl?: string): Promise<boolean> {
+export function loadSavedBackendUrl(): string {
+  try {
+    return normalizeBackendUrl(localStorage.getItem(BACKEND_URL_KEY) ?? '');
+  } catch {
+    return '';
+  }
+}
+
+export function saveBackendUrl(backendUrl?: string): void {
+  try {
+    const clean = normalizeBackendUrl(backendUrl);
+    if (clean) localStorage.setItem(BACKEND_URL_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Reads `?backend=https://...vercel.app` (or `?vercel=...`) from the URL on load,
+ * persists it cleanly in localStorage, and strips the query param from the address bar.
+ */
+export function consumeBackendUrlFromQuery(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    const raw = url.searchParams.get('backend') ?? url.searchParams.get('vercel');
+    if (!raw?.trim()) return null;
+    const clean = normalizeBackendUrl(raw);
+    if (!clean) return null;
+    saveBackendUrl(clean);
+    url.searchParams.delete('backend');
+    url.searchParams.delete('vercel');
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, document.title, nextUrl);
+    return clean;
+  } catch {
+    return null;
+  }
+}
+
+export async function probeBackendHealth(backendUrl?: string): Promise<BackendHealthInfo> {
   try {
     const res = await fetch(resolveApiUrl('/api/health', backendUrl), { method: 'GET' });
     const ct = res.headers.get('content-type') ?? '';
-    if (!res.ok || !ct.includes('application/json')) return false;
-    const data = (await res.json()) as { ok?: boolean };
-    return Boolean(data.ok);
+    if (!res.ok || !ct.includes('application/json')) {
+      return { ok: false, yukiServerAuth: false };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      yukiServerAuth?: boolean;
+      yukiMcpUrl?: string;
+      yukiMcpName?: string;
+    };
+    return {
+      ok: Boolean(data.ok),
+      yukiServerAuth: Boolean(data.yukiServerAuth),
+      yukiMcpUrl: typeof data.yukiMcpUrl === 'string' ? data.yukiMcpUrl : undefined,
+      yukiMcpName: typeof data.yukiMcpName === 'string' ? data.yukiMcpName : undefined,
+    };
   } catch {
-    return false;
+    return { ok: false, yukiServerAuth: false };
   }
+}
+
+export async function checkBackendHealth(backendUrl?: string): Promise<boolean> {
+  const info = await probeBackendHealth(backendUrl);
+  return info.ok;
 }
 
 function base64Url(bytes: Uint8Array): string {
@@ -116,13 +188,98 @@ export function loadSavedOAuthToken(): OAuthTokenBundle | null {
   }
 }
 
+function broadcastTokenUpdate(bundle: OAuthTokenBundle | null): void {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      ch.postMessage({ type: 'oauth-token', bundle });
+      ch.close();
+    }
+  } catch {
+    // ignore BroadcastChannel issues in restricted WebViews
+  }
+}
+
 export function saveOAuthToken(bundle: OAuthTokenBundle | null): void {
   try {
-    if (!bundle) localStorage.removeItem(TOKEN_KEY);
-    else localStorage.setItem(TOKEN_KEY, JSON.stringify(bundle));
+    if (!bundle) {
+      localStorage.removeItem(TOKEN_KEY);
+    } else {
+      const enriched: OAuthTokenBundle = { ...bundle, savedAt: bundle.savedAt ?? Date.now() };
+      localStorage.setItem(TOKEN_KEY, JSON.stringify(enriched));
+      if (enriched.backendUrl) saveBackendUrl(enriched.backendUrl);
+    }
   } catch {
     // ignore storage limits
   }
+  broadcastTokenUpdate(bundle);
+}
+
+export function isTokenExpiringSoon(bundle: OAuthTokenBundle | null, marginMs = 5 * 60_000): boolean {
+  if (!bundle?.accessToken) return true;
+  if (!bundle.expiresAt) return false;
+  return Date.now() >= bundle.expiresAt - marginMs;
+}
+
+/**
+ * Subscribes to OAuth token completions/refreshes from OTHER tabs (critical when Animates.ai
+ * login opens in a new tab from inside an iframe or mobile WebView!).
+ */
+export function subscribeToOAuthTokenUpdates(
+  onUpdate: (bundle: OAuthTokenBundle | null) => void,
+): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== TOKEN_KEY) return;
+    try {
+      const parsed = e.newValue ? (JSON.parse(e.newValue) as OAuthTokenBundle) : null;
+      onUpdate(parsed);
+    } catch {
+      onUpdate(null);
+    }
+  };
+  window.addEventListener('storage', onStorage);
+
+  let channel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      channel.onmessage = (ev: MessageEvent<{ type?: string; bundle?: OAuthTokenBundle | null }>) => {
+        if (ev.data?.type === 'oauth-token') {
+          onUpdate(ev.data.bundle ?? null);
+        }
+      };
+    }
+  } catch {
+    channel = null;
+  }
+
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    try {
+      channel?.close();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+/**
+ * Builds the exact Vercel Environment Variables block for zero-sign-in server-side Yuki auto-login.
+ */
+export function buildVercelEnvSnippet(
+  bundle: OAuthTokenBundle | null,
+  mcpUrl: string,
+  companionName = 'Yuki',
+): string {
+  const lines = [
+    `YUKI_MCP_URL=${bundle?.mcpUrl || mcpUrl || YUKI_DEFAULT_MCP_URL}`,
+    `YUKI_MCP_NAME=${bundle?.companionName || companionName || 'Yuki'}`,
+  ];
+  if (bundle?.accessToken) lines.push(`YUKI_MCP_TOKEN=${bundle.accessToken}`);
+  if (bundle?.refreshToken) lines.push(`YUKI_MCP_REFRESH_TOKEN=${bundle.refreshToken}`);
+  if (bundle?.clientId) lines.push(`YUKI_MCP_CLIENT_ID=${bundle.clientId}`);
+  if (bundle?.tokenEndpoint) lines.push(`YUKI_MCP_TOKEN_ENDPOINT=${bundle.tokenEndpoint}`);
+  return lines.join('\n');
 }
 
 /**
@@ -210,6 +367,7 @@ export async function completeMcpOAuthIfPresent(): Promise<{
   bundle: OAuthTokenBundle;
   mcpUrl: string;
   companionName: string;
+  backendUrl?: string;
 } | null> {
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
@@ -268,40 +426,67 @@ export async function completeMcpOAuthIfPresent(): Promise<{
     clientId: pending.clientId,
     tokenEndpoint: pending.tokenEndpoint,
     resource: pending.mcpUrl,
+    mcpUrl: pending.mcpUrl,
+    companionName: pending.companionName,
+    backendUrl: pending.backendUrl,
+    savedAt: Date.now(),
   };
   saveOAuthToken(bundle);
-  return { bundle, mcpUrl: pending.mcpUrl, companionName: pending.companionName };
+  return {
+    bundle,
+    mcpUrl: pending.mcpUrl,
+    companionName: pending.companionName,
+    backendUrl: pending.backendUrl,
+  };
 }
 
-/** Silently refreshes an expired OAuth 2.1 access token using `offline_access` refresh_token. */
+/**
+ * Silently refreshes an expired OAuth 2.1 access token using `offline_access` refresh_token.
+ * Deduplicated so concurrent RPCs/timers never double-spend a rotating refresh token.
+ */
 export async function refreshMcpOAuthToken(
   bundle: OAuthTokenBundle,
   backendUrl?: string,
 ): Promise<OAuthTokenBundle | null> {
   if (!bundle.refreshToken || !bundle.tokenEndpoint || !bundle.clientId) return null;
-  try {
-    const data = await postOAuthProxy(
-      'refresh',
-      {
-        tokenEndpoint: bundle.tokenEndpoint,
-        clientId: bundle.clientId,
-        refreshToken: bundle.refreshToken,
-        resource: bundle.resource,
-      },
-      backendUrl,
-    );
-    const accessToken = String(data.access_token || '');
-    if (!accessToken) return null;
-    const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
-    const next: OAuthTokenBundle = {
-      ...bundle,
-      accessToken,
-      refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : bundle.refreshToken,
-      expiresAt: Date.now() + expiresIn * 1000,
-    };
-    saveOAuthToken(next);
-    return next;
-  } catch {
-    return null;
-  }
+  if (activeRefreshPromise) return activeRefreshPromise;
+
+  const effectiveBackend = normalizeBackendUrl(backendUrl || bundle.backendUrl) || undefined;
+
+  activeRefreshPromise = (async () => {
+    try {
+      const data = await postOAuthProxy(
+        'refresh',
+        {
+          tokenEndpoint: bundle.tokenEndpoint,
+          clientId: bundle.clientId,
+          refreshToken: bundle.refreshToken,
+          resource: bundle.resource || bundle.mcpUrl,
+        },
+        effectiveBackend,
+      );
+      const accessToken = String(data.access_token || '');
+      if (!accessToken) return null;
+      const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+      const next: OAuthTokenBundle = {
+        ...bundle,
+        accessToken,
+        refreshToken:
+          typeof data.refresh_token === 'string' && data.refresh_token.trim()
+            ? data.refresh_token
+            : bundle.refreshToken,
+        expiresAt: Date.now() + expiresIn * 1000,
+        backendUrl: effectiveBackend ?? bundle.backendUrl,
+        savedAt: Date.now(),
+      };
+      saveOAuthToken(next);
+      return next;
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
 }
