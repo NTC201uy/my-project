@@ -1,9 +1,5 @@
 // Shared MCP OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 9728 / RFC 8414 / RFC 7591)
-// Used identically by Vercel serverless (/api/mcp-oauth.ts) and local Vite dev (server/animateServerPlugin.ts).
-// Supports BOTH:
-//   1. GET /api/mcp-oauth?action=start -> 302 Animates.ai -> GET /api/mcp-oauth?code=...&state=... -> 302 returnTo#animate_oauth=...
-//      (Zero popup-blocking, zero iframe/WebView localStorage PKCE loss, zero StrictMode double-exchange!)
-//   2. POST /api/mcp-oauth { action: 'prepare' | 'exchange' | 'refresh', ... } (JSON API + silent token refresh)
+// Used by local Vite dev (server/animateServerPlugin.ts) — mirrors self-contained api/mcp-oauth.ts.
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -18,17 +14,23 @@ export interface OAuthServerRequest extends IncomingMessage {
 }
 
 interface SealedPkcePayload {
-  state: string;
-  codeVerifier: string;
-  clientId: string;
-  tokenEndpoint: string;
-  redirectUri: string;
-  mcpUrl: string;
-  resource: string;
-  companionName: string;
-  returnTo: string;
-  backendOrigin: string;
-  exp: number;
+  n: string;
+  v: string;
+  c: string;
+  t: string;
+  d: string;
+  m: string;
+  r: string;
+  a: string;
+  u: string;
+  b: string;
+  e: number;
+}
+
+interface ProtectedResourceMetadata {
+  resource?: string;
+  authorization_servers?: string[];
+  scopes_supported?: string[];
 }
 
 interface DiscoveryRegistrationResult {
@@ -64,14 +66,14 @@ function base64UrlDecode(input: string): Buffer {
   return Buffer.from(normalized + pad, 'base64');
 }
 
-function deriveCookieKey(env: Record<string, string | undefined>, host: string): Buffer {
+function deriveSealKey(env: Record<string, string | undefined>, host: string): Buffer {
   const seed = [
     env.OAUTH_STATE_SECRET,
     env.YUKI_MCP_CLIENT_ID,
     env.GEMINI_API_KEY,
     env.VERCEL_PROJECT_PRODUCTION_URL,
     host,
-    'animate-mcp-oauth-pkce-v1',
+    'animate-mcp-oauth-pkce-v2',
   ]
     .filter((v): v is string => Boolean(v && v.trim()))
     .join('|');
@@ -163,7 +165,6 @@ function sanitizeReturnTo(raw: string | null | undefined, backendOrigin: string)
       host === 'antigravity.luch.dev' ||
       host.endsWith('.luch.dev');
     if (!allowed) return fallback;
-    // Strip stale OAuth query params & hash fragment
     for (const key of ['code', 'state', 'error', 'error_description', 'iss']) {
       parsed.searchParams.delete(key);
     }
@@ -265,7 +266,6 @@ export async function discoverAndRegisterOAuth(
     throw new Error('Valid http(s) redirectUri is required.');
   }
 
-  // Step A: RFC 9728 Protected Resource Metadata discovery
   const parsedMcp = new URL(mcpUrl);
   const resourceMetaCandidates: string[] = [];
 
@@ -283,11 +283,6 @@ export async function discoverAndRegisterOAuth(
     `${parsedMcp.origin}/.well-known/oauth-protected-resource`,
   );
 
-  interface ProtectedResourceMetadata {
-    resource?: string;
-    authorization_servers?: string[];
-    scopes_supported?: string[];
-  }
   let rm: ProtectedResourceMetadata | null = null;
   let lastRmStatus = 0;
   for (const candidate of Array.from(new Set(resourceMetaCandidates))) {
@@ -305,13 +300,11 @@ export async function discoverAndRegisterOAuth(
     throw new Error(`OAuth resource metadata fetch failed (${lastRmStatus || 'no authorization_servers'}).`);
   }
 
-  // Step B: RFC 8414 Authorization Server Metadata
   const asMeta = await fetchAuthServerMetadata(rm.authorization_servers[0]);
   if (!asMeta.authorization_endpoint || !asMeta.token_endpoint || !asMeta.registration_endpoint) {
     throw new Error('Auth server is missing required OAuth 2.1 endpoints (authorize, token, or register).');
   }
 
-  // Step C: RFC 7591 Dynamic Client Registration (public PKCE client)
   const regRes = await fetch(asMeta.registration_endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -383,17 +376,15 @@ export async function handleMcpOAuthRequest(
     return;
   }
 
-  // Server-assisted browser redirect OAuth flow (GET /api/mcp-oauth)
   if (req.method === 'GET') {
     const { proto, host, origin } = resolveRequestOrigin(req);
     const isHttps = proto === 'https';
     const callbackUri = `${origin}/api/mcp-oauth`;
     const reqUrl = new URL(req.originalUrl || req.url || '/api/mcp-oauth', origin);
     const action = reqUrl.searchParams.get('action') || '';
-    const cookieKey = deriveCookieKey(env, host);
+    const sealKey = deriveSealKey(env, host);
     const clearCookie = buildCookieHeader('', isHttps, 0);
 
-    // 1. Start OAuth flow: discover, register, seal PKCE state in HttpOnly SameSite=Lax cookie, 302 to Animates.ai
     if (action === 'start') {
       const returnTo = sanitizeReturnTo(reqUrl.searchParams.get('returnTo'), origin);
       const rawMcpUrl = (reqUrl.searchParams.get('mcpUrl') || DEFAULT_YUKI_MCP_URL).trim();
@@ -402,25 +393,25 @@ export async function handleMcpOAuthRequest(
       try {
         const mcpUrl = normalizeMcpUrl(rawMcpUrl);
         const prep = await discoverAndRegisterOAuth(mcpUrl, callbackUri);
-        const state = base64UrlEncode(randomBytes(16));
+        const nonce = base64UrlEncode(randomBytes(12));
         const codeVerifier = base64UrlEncode(randomBytes(32));
         const codeChallenge = base64UrlEncode(createHash('sha256').update(codeVerifier).digest());
 
-        const sealed = sealPkcePayload(
+        const sealedState = sealPkcePayload(
           {
-            state,
-            codeVerifier,
-            clientId: prep.clientId,
-            tokenEndpoint: prep.tokenEndpoint,
-            redirectUri: callbackUri,
-            mcpUrl,
-            resource: prep.resource,
-            companionName,
-            returnTo,
-            backendOrigin: origin,
-            exp: Date.now() + PKCE_TTL_MS,
+            n: nonce,
+            v: codeVerifier,
+            c: prep.clientId,
+            t: prep.tokenEndpoint,
+            d: callbackUri,
+            m: mcpUrl,
+            r: prep.resource,
+            a: companionName,
+            u: returnTo,
+            b: origin,
+            e: Date.now() + PKCE_TTL_MS,
           },
-          cookieKey,
+          sealKey,
         );
 
         const authUrl = new URL(prep.authorizationEndpoint);
@@ -428,14 +419,14 @@ export async function handleMcpOAuthRequest(
         authUrl.searchParams.set('client_id', prep.clientId);
         authUrl.searchParams.set('redirect_uri', callbackUri);
         authUrl.searchParams.set('scope', prep.scope);
-        authUrl.searchParams.set('state', state);
+        authUrl.searchParams.set('state', sealedState);
         authUrl.searchParams.set('code_challenge', codeChallenge);
         authUrl.searchParams.set('code_challenge_method', 'S256');
         authUrl.searchParams.set('resource', prep.resource);
 
         res.statusCode = 302;
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Set-Cookie', buildCookieHeader(sealed, isHttps, Math.floor(PKCE_TTL_MS / 1000)));
+        res.setHeader('Set-Cookie', buildCookieHeader(nonce, isHttps, Math.floor(PKCE_TTL_MS / 1000)));
         res.setHeader('Location', authUrl.toString());
         res.end();
         return;
@@ -446,15 +437,13 @@ export async function handleMcpOAuthRequest(
       }
     }
 
-    // 2. OAuth callback from Animates.ai: verify sealed cookie, exchange code server-side, 302 to app with #animate_oauth=...
     const code = reqUrl.searchParams.get('code');
-    const state = reqUrl.searchParams.get('state');
+    const state = reqUrl.searchParams.get('state') || '';
     const oauthErr = reqUrl.searchParams.get('error');
     const oauthErrDesc = reqUrl.searchParams.get('error_description');
 
-    const cookies = parseCookies(req.headers.cookie);
-    const sealed = cookies[PKCE_COOKIE_NAME] ? unsealPkcePayload(cookies[PKCE_COOKIE_NAME], cookieKey) : null;
-    const returnTo = sealed ? sanitizeReturnTo(sealed.returnTo, origin) : `${origin}/`;
+    const sealed = state ? unsealPkcePayload(state, sealKey) : null;
+    const returnTo = sealed ? sanitizeReturnTo(sealed.u, origin) : `${origin}/`;
 
     if (oauthErr) {
       const desc = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
@@ -472,18 +461,20 @@ export async function handleMcpOAuthRequest(
         res,
         returnTo,
         'animate_oauth_error',
-        'OAuth sign-in session expired or cookies were blocked. Tap "Sign in with Animates.ai" to try again.',
+        'OAuth state mismatch or invalid session — tap "Sign in with Animates.ai" to try again.',
         clearCookie,
       );
       return;
     }
 
-    if (sealed.state !== state) {
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieNonce = cookies[PKCE_COOKIE_NAME];
+    if (cookieNonce && cookieNonce !== sealed.n) {
       redirectWithHash(res, returnTo, 'animate_oauth_error', 'OAuth state mismatch — aborted for security.', clearCookie);
       return;
     }
 
-    if (Date.now() > sealed.exp) {
+    if (Date.now() > sealed.e) {
       redirectWithHash(
         res,
         returnTo,
@@ -497,14 +488,14 @@ export async function handleMcpOAuthRequest(
     try {
       const form = new URLSearchParams({
         grant_type: 'authorization_code',
-        client_id: sealed.clientId,
+        client_id: sealed.c,
         code,
-        code_verifier: sealed.codeVerifier,
-        redirect_uri: sealed.redirectUri,
+        code_verifier: sealed.v,
+        redirect_uri: sealed.d,
       });
-      if (sealed.resource) form.set('resource', sealed.resource);
+      if (sealed.r) form.set('resource', sealed.r);
 
-      const { status, data } = await postTokenEndpoint(sealed.tokenEndpoint, form);
+      const { status, data } = await postTokenEndpoint(sealed.t, form);
       const accessToken = typeof data.access_token === 'string' ? data.access_token.trim() : '';
       if (status < 200 || status >= 300 || !accessToken) {
         const errDetail =
@@ -521,12 +512,12 @@ export async function handleMcpOAuthRequest(
         refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
         expiresAt: Date.now() + expiresIn * 1000,
         scope: typeof data.scope === 'string' ? data.scope : undefined,
-        clientId: sealed.clientId,
-        tokenEndpoint: sealed.tokenEndpoint,
-        resource: sealed.resource,
-        mcpUrl: sealed.mcpUrl,
-        companionName: sealed.companionName,
-        backendUrl: sealed.backendOrigin,
+        clientId: sealed.c,
+        tokenEndpoint: sealed.t,
+        resource: sealed.r,
+        mcpUrl: sealed.m,
+        companionName: sealed.a,
+        backendUrl: sealed.b,
         savedAt: Date.now(),
       };
 
@@ -540,7 +531,6 @@ export async function handleMcpOAuthRequest(
     }
   }
 
-  // JSON POST API (prepare, exchange, refresh)
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Use GET or POST /api/mcp-oauth.' });
     return;
