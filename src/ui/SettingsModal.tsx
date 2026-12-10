@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, Box, Cpu, ExternalLink, Globe, KeyRound, Plug, Trash2, X } from 'lucide-react';
+import { Activity, Box, Check, Copy, Cpu, ExternalLink, Globe, KeyRound, LogOut, Plug, Trash2, X } from 'lucide-react';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../../shared/zoharPersona';
 import type { YukiMcpStatus } from '../mcp';
-import { ANIMATES_COMPANIONS, normalizeBackendUrl } from '../mcp/mcpOAuth';
+import {
+  ANIMATES_COMPANIONS,
+  buildVercelEnvSnippet,
+  normalizeBackendUrl,
+  type OAuthTokenBundle,
+} from '../mcp/mcpOAuth';
 import type { AnimateSettings } from '../state/useAnimateCore';
 import type { Ue5StreamState } from '../streaming/ue5Bridge';
 import { VLM_PRESETS, type VisionTelemetry, type VlmBackendMode } from '../vision/streamingVlmEngine';
@@ -20,11 +25,15 @@ export default function SettingsModal({
   onChange,
   yukiStatus,
   backendOnline,
+  yukiServerAuth,
+  autoConnectingYuki,
+  oauthBundle,
   oauthFeedback,
   oauthAuthUrl,
   onConnectYuki,
   onStartYukiOAuth,
   onDisconnectYuki,
+  onSignOutYuki,
   vision,
   onConnectGpuVlm,
   onDisconnectGpuVlm,
@@ -46,11 +55,15 @@ export default function SettingsModal({
   onChange: (next: AnimateSettings) => void;
   yukiStatus: YukiMcpStatus;
   backendOnline: boolean | null;
+  yukiServerAuth: boolean;
+  autoConnectingYuki: boolean;
+  oauthBundle: OAuthTokenBundle | null;
   oauthFeedback: string | null;
   oauthAuthUrl: string | null;
   onConnectYuki: () => Promise<YukiMcpStatus>;
   onStartYukiOAuth: () => Promise<void>;
   onDisconnectYuki: () => void;
+  onSignOutYuki: () => void;
   vision: VisionTelemetry;
   onConnectGpuVlm: (url?: string) => void;
   onDisconnectGpuVlm: () => void;
@@ -68,6 +81,7 @@ export default function SettingsModal({
   const [tab, setTab] = useState<TabId>(initialTab);
   const [connecting, setConnecting] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [copiedVercelEnv, setCopiedVercelEnv] = useState(false);
   const vrmRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -143,7 +157,7 @@ export default function SettingsModal({
                 ))}
               </div>
 
-              {/* Backend Bridge Status — explains static preview vs live Node/Vercel OAuth */}
+              {/* Backend Bridge & Persistent Auto-Login Status */}
               <div
                 className={`rounded-xl border p-3 text-[11px] ${
                   backendOnline
@@ -154,14 +168,25 @@ export default function SettingsModal({
                 <div className="flex items-center justify-between gap-2 font-semibold">
                   <span>
                     {backendOnline
-                      ? '● Backend Bridge Online — OAuth 2.1 Ready'
-                      : '○ Static Preview Mode — Backend Bridge Needed for Sign-In'}
+                      ? yukiServerAuth
+                        ? '● Vercel Auto-Login Active — Zero Sign-In Needed'
+                        : '● Backend Bridge Online — Auto-Refresh OAuth Ready'
+                      : '○ Static Preview Mode — Link Your Vercel Backend Once'}
                   </span>
                 </div>
+                {backendOnline && (oauthBundle?.accessToken || yukiServerAuth) && (
+                  <p className="mt-1 text-emerald-100/85">
+                    {yukiServerAuth
+                      ? 'Your Vercel server holds Yuki credentials — every device and browser auto-connects automatically!'
+                      : oauthBundle?.refreshToken
+                        ? 'Saved OAuth session + refresh token active — Animate silently refreshes and auto-connects Yuki on every visit.'
+                        : 'Saved OAuth session active — Animate auto-connects Yuki on startup.'}
+                  </p>
+                )}
                 {!backendOnline && (
                   <div className="mt-1.5 space-y-2 text-amber-100/90">
                     <p>
-                      <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>).
+                      <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>). Paste your Vercel URL below once and it stays saved permanently.
                     </p>
                     <a
                       href="https://vercel.com/new/clone?repository-url=https://github.com/NTC201uy/my-project"
@@ -176,6 +201,21 @@ export default function SettingsModal({
                 )}
               </div>
 
+              <label className="flex items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-slate-200">
+                <div>
+                  <span className="font-medium text-white">Auto-connect Yuki on startup</span>
+                  <p className="text-[10px] text-slate-400">
+                    Automatically restores &amp; silently refreshes your session on load and phone wake
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.autoConnectYuki}
+                  onChange={(e) => patch({ autoConnectYuki: e.target.checked })}
+                  className="h-4 w-4 accent-emerald-400"
+                />
+              </label>
+
               <button
                 type="button"
                 disabled={signingIn}
@@ -187,7 +227,11 @@ export default function SettingsModal({
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-60"
               >
                 <KeyRound className="h-4 w-4" />
-                {signingIn ? 'Opening Animates.ai Sign-In…' : 'Sign in with Animates.ai (OAuth 2.1 + PKCE)'}
+                {signingIn
+                  ? 'Opening Animates.ai Sign-In…'
+                  : oauthBundle?.accessToken
+                    ? 'Re-authenticate with Animates.ai (Switch Account)'
+                    : 'Sign in Once with Animates.ai (Stays Signed In)'}
               </button>
 
               {oauthFeedback && (
@@ -207,6 +251,35 @@ export default function SettingsModal({
                 </div>
               )}
 
+              {oauthBundle?.accessToken && (
+                <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3 text-[11px] text-sky-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">Vercel Permanent Auto-Login (All Devices)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const snippet = buildVercelEnvSnippet(
+                          oauthBundle,
+                          settings.yukiMcpUrl,
+                          settings.yukiMcpName,
+                        );
+                        void navigator.clipboard?.writeText(snippet).then(() => {
+                          setCopiedVercelEnv(true);
+                          window.setTimeout(() => setCopiedVercelEnv(false), 3000);
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-sky-400 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-sky-300"
+                    >
+                      {copiedVercelEnv ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {copiedVercelEnv ? 'Copied!' : 'Copy Vercel Env Vars'}
+                    </button>
+                  </div>
+                  <p className="text-sky-100/80">
+                    Optional: Paste these into Vercel → Project Settings → Environment Variables once so even brand-new phones/browsers auto-connect to Yuki with zero sign-ins.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <input
                   type="url"
@@ -223,7 +296,7 @@ export default function SettingsModal({
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    Tip: Open your Vercel app directly in Safari/Chrome for smoothest Sign-In
+                    Open My Vercel App Directly (Saved Permanently)
                   </a>
                 )}
               </div>
@@ -238,7 +311,7 @@ export default function SettingsModal({
               <input
                 type="password"
                 className={inputCls}
-                placeholder="Or paste Bearer access token directly"
+                placeholder="Optional: manual Bearer token override"
                 value={settings.yukiMcpToken}
                 onChange={(e) => patch({ yukiMcpToken: e.target.value })}
                 autoComplete="off"
@@ -260,10 +333,10 @@ export default function SettingsModal({
                 />
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={connecting}
+                  disabled={connecting || autoConnectingYuki}
                   onClick={async () => {
                     setConnecting(true);
                     await onConnectYuki();
@@ -272,7 +345,7 @@ export default function SettingsModal({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-50"
                 >
                   <Plug className="h-3.5 w-3.5" />
-                  {connecting ? 'Connecting…' : 'Connect MCP'}
+                  {connecting || autoConnectingYuki ? 'Connecting…' : 'Connect MCP'}
                 </button>
                 {yukiStatus.connected && (
                   <button
@@ -281,6 +354,16 @@ export default function SettingsModal({
                     className="rounded-xl border border-white/15 px-3 py-2 text-slate-300 hover:bg-white/10"
                   >
                     Disconnect
+                  </button>
+                )}
+                {(oauthBundle?.accessToken || settings.yukiMcpToken.trim()) && (
+                  <button
+                    type="button"
+                    onClick={onSignOutYuki}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-400/30 px-3 py-2 text-rose-200 hover:bg-rose-500/15"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign Out
                   </button>
                 )}
               </div>
