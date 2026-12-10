@@ -1,4 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  canUseServerAuthForUrl,
+  refreshServerYukiToken,
+  resolveServerYukiToken,
+} from '../shared/yukiServerAuth';
 
 interface McpProxyBody {
   url?: string;
@@ -52,19 +57,47 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       sendJson(res, 400, { error: 'A valid http(s) MCP URL is required.' });
       return;
     }
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      'MCP-Protocol-Version': body.protocolVersion || '2025-06-18',
-    };
-    if (body.sessionId) headers['Mcp-Session-Id'] = body.sessionId;
-    if (body.token) headers.Authorization = `Bearer ${body.token}`;
 
-    const upstream = await fetch(body.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body.payload ?? {}),
-    });
+    const clientToken = body.token?.trim() || '';
+    let usedServerAuth = false;
+    let authToken = clientToken;
+    if (!authToken) {
+      const serverToken = await resolveServerYukiToken(process.env, body.url);
+      if (serverToken) {
+        authToken = serverToken;
+        usedServerAuth = true;
+      }
+    }
+
+    const forward = (token: string) => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': body.protocolVersion || '2025-06-18',
+      };
+      if (body.sessionId) headers['Mcp-Session-Id'] = body.sessionId;
+      if (token) headers.Authorization = `Bearer ${token}`;
+      return fetch(body.url!, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body.payload ?? {}),
+      });
+    };
+
+    let upstream = await forward(authToken);
+
+    // If server-side token expired, automatically refresh via YUKI_MCP_REFRESH_TOKEN and retry once.
+    if (
+      (upstream.status === 401 || upstream.status === 403) &&
+      usedServerAuth &&
+      canUseServerAuthForUrl(body.url, process.env)
+    ) {
+      const refreshed = await refreshServerYukiToken(process.env, body.url);
+      if (refreshed) {
+        upstream = await forward(refreshed);
+      }
+    }
+
     const text = await upstream.text();
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json; charset=utf-8');

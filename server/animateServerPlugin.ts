@@ -11,6 +11,12 @@ import {
 } from '../shared/thinkStreamProtocol';
 import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain';
 import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../shared/zoharPersona';
+import {
+  canUseServerAuthForUrl,
+  getServerYukiConfig,
+  refreshServerYukiToken,
+  resolveServerYukiToken,
+} from '../shared/yukiServerAuth';
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { getServerYukiConfig } from '../shared/yukiServerAuth';
 
 export default function handler(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -8,7 +9,19 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
     res.end();
     return;
   }
+  const yukiCfg = getServerYukiConfig(process.env);
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify({ ok: true, mcpOAuth: true, mcpProxy: true, vlmStream: true, thinkStream: true }));
+  res.end(
+    JSON.stringify({
+      ok: true,
+      mcpOAuth: true,
+      mcpProxy: true,
+      vlmStream: true,
+      thinkStream: true,
+      yukiServerAuth: yukiCfg.enabled,
+      yukiMcpUrl: yukiCfg.configuredUrl,
+      yukiMcpName: yukiCfg.configuredName,
+    }),
+  );
 }
