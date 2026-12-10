@@ -39,23 +39,58 @@ async function parseRpc(response: Response, id: number): Promise<JsonRpcResponse
   const type = response.headers.get('content-type') ?? '';
   const text = await response.text();
   if (type.includes('text/event-stream')) {
-    for (const block of text.split(/\n\n/)) {
+    let fallbackReply: JsonRpcResponse | null = null;
+    for (const block of text.split(/\r?\n\r?\n/)) {
       const data = block
-        .split('\n')
+        .split(/\r?\n/)
         .filter((l) => l.startsWith('data:'))
         .map((l) => l.slice(5).trim())
-        .join('');
-      if (!data) continue;
+        .join('\n');
+      if (!data || data === '[DONE]') continue;
       try {
         const parsed = JSON.parse(data) as JsonRpcResponse;
-        if (parsed.id === id) return parsed;
+        if (parsed.id !== undefined && String(parsed.id) === String(id)) return parsed;
+        if (parsed.result !== undefined || parsed.error !== undefined) {
+          fallbackReply = parsed;
+        }
       } catch {
         // ignore non-JSON SSE events
       }
     }
+    if (fallbackReply) return fallbackReply;
     throw new Error('No matching JSON-RPC reply found in MCP event stream.');
   }
-  return text ? (JSON.parse(text) as JsonRpcResponse) : { jsonrpc: '2.0', id, result: {} };
+  if (!text.trim()) return { jsonrpc: '2.0', id, result: {} };
+  try {
+    return JSON.parse(text) as JsonRpcResponse;
+  } catch {
+    throw new Error(`Unexpected non-JSON reply from MCP server (${text.trim().slice(0, 140)}).`);
+  }
+}
+
+async function readErrorSummary(response: Response): Promise<string> {
+  try {
+    const ct = response.headers.get('content-type') ?? '';
+    const text = (await response.text()).trim();
+    if (!text) return '';
+    if (ct.includes('application/json') || text.startsWith('{')) {
+      const parsed = JSON.parse(text) as {
+        error?: string | { message?: string };
+        error_description?: string;
+        message?: string;
+      };
+      if (typeof parsed.error === 'object' && parsed.error?.message) return parsed.error.message;
+      if (typeof parsed.error_description === 'string' && parsed.error_description) return parsed.error_description;
+      if (typeof parsed.error === 'string' && parsed.error) return parsed.error;
+      if (typeof parsed.message === 'string' && parsed.message) return parsed.message;
+    }
+    if (ct.includes('text/html') || text.startsWith('<!DOCTYPE') || text.startsWith('<html')) {
+      return 'HTML response (static host or proxy route unavailable)';
+    }
+    return text.slice(0, 180);
+  } catch {
+    return '';
+  }
 }
 
 function chooseTalkTool(tools: MCPTool[], preferred?: string): { name: string | null; argKey: string } {
@@ -92,8 +127,11 @@ export class YukiMcpBridge {
   private token = '';
   private backendUrl = '';
   private sessionId: string | null = null;
+  private protocolVersion = PROTOCOL_VERSION;
   private viaProxy = false;
   private nextId = 1;
+  private connectSeq = 0;
+  private activeConnectPromise: Promise<YukiMcpStatus> | null = null;
   private onAuthExpired: (() => Promise<string | null>) | null = null;
   private status: YukiMcpStatus = {
     connected: false,
@@ -124,7 +162,7 @@ export class YukiMcpBridge {
           url: this.url,
           token: this.token || undefined,
           sessionId: this.sessionId || undefined,
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion: this.protocolVersion,
           payload,
         }),
       });
@@ -132,7 +170,7 @@ export class YukiMcpBridge {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      'MCP-Protocol-Version': PROTOCOL_VERSION,
+      'MCP-Protocol-Version': this.protocolVersion,
     };
     if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId;
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
@@ -174,12 +212,24 @@ export class YukiMcpBridge {
     }
 
     if (response.status === 401 || response.status === 403) {
+      const detail = await readErrorSummary(response);
+      if (detail.includes('HTML response')) {
+        throw new Error(
+          `HTTP ${response.status} from ${resolveApiUrl('/api/mcp-proxy', this.backendUrl)} — Vercel Deployment Protection may be blocking API calls. Disable Vercel Authentication in Project Settings → Deployment Protection.`,
+        );
+      }
       throw new Error(
-        'Yuki MCP requires OAuth 2.1 sign-in (scopes: mcp:connect:yuki mcp:ask mcp:say). Click "Sign in with Animates.ai (OAuth 2.1)" or paste a Bearer token.',
+        `Yuki MCP auth failed (HTTP ${response.status}${detail ? `: ${detail}` : ''}). Tap "Sign in Once with Animates.ai" to authenticate.`,
       );
     }
     if (!response.ok) {
-      throw new Error(`Yuki MCP ${method} failed (HTTP ${response.status}).`);
+      const detail = await readErrorSummary(response);
+      if (this.viaProxy && (response.status === 404 || detail.includes('HTML response'))) {
+        throw new Error(
+          'This static preview host cannot run /api/mcp-proxy. Paste your Vercel Backend URL in Settings → Yuki MCP (or open your Vercel URL directly).',
+        );
+      }
+      throw new Error(`Yuki MCP ${method} failed (HTTP ${response.status}${detail ? `: ${detail}` : ''}).`);
     }
 
     this.sessionId = response.headers.get('Mcp-Session-Id') ?? this.sessionId;
@@ -197,73 +247,96 @@ export class YukiMcpBridge {
     preferredTool?: string;
     onAuthExpired?: () => Promise<string | null>;
   }): Promise<YukiMcpStatus> {
-    this.disconnect();
-    const url = params?.url?.trim() ?? '';
-    if (!url) {
-      console.log('MCP not connected yet');
-      return this.status;
+    // Coalesce overlapping connect() calls so boot auto-connect and OAuth callback never clobber each other!
+    if (this.activeConnectPromise) {
+      return this.activeConnectPromise;
     }
 
-    this.url = url;
-    this.token = params?.token?.trim() ?? '';
-    this.backendUrl = params?.backendUrl?.trim() ?? '';
-    this.onAuthExpired = params?.onAuthExpired ?? null;
-    // Skip wasted CORS preflight for mcp.animates.ai when a backend proxy is available
-    this.viaProxy = Boolean(params?.preferProxy || (this.backendUrl && /animates\.ai/i.test(url)));
+    const seq = ++this.connectSeq;
+    const run = (async (): Promise<YukiMcpStatus> => {
+      this.resetConnectionState();
+      const url = params?.url?.trim() ?? '';
+      if (!url) {
+        console.log('MCP not connected yet');
+        return this.status;
+      }
 
-    const t0 = performance.now();
-    try {
-      const init = await this.rpc('initialize', {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: 'Animate', version: '4.1.0' },
-      });
+      this.url = url;
+      this.token = params?.token?.trim() ?? '';
+      this.backendUrl = params?.backendUrl?.trim() ?? '';
+      this.protocolVersion = PROTOCOL_VERSION;
+      this.onAuthExpired = params?.onAuthExpired ?? null;
+      this.viaProxy = Boolean(params?.preferProxy || (this.backendUrl && /animates\.ai/i.test(url)));
 
-      await this.postRaw({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => undefined);
+      const t0 = performance.now();
+      try {
+        const init = await this.rpc('initialize', {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'Animate', version: '4.1.0' },
+        });
+        if (seq !== this.connectSeq) return this.status;
 
-      const list = await this.rpc('tools/list');
-      const latencyMs = Math.round(performance.now() - t0);
-      const tools: MCPTool[] = Array.isArray(list.tools)
-        ? (list.tools as MCPTool[]).map((t) => ({
-            name: t.name,
-            description: t.description,
-            inputSchema: t.inputSchema,
-          }))
-        : [];
+        if (typeof init.protocolVersion === 'string' && init.protocolVersion.trim()) {
+          this.protocolVersion = init.protocolVersion.trim();
+        }
 
-      const picked = chooseTalkTool(tools, params?.preferredTool);
-      const info = (init.serverInfo ?? {}) as { name?: string; version?: string };
+        await this.postRaw({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => undefined);
 
-      this.status = {
-        connected: true,
-        name: params?.preferredName?.trim() || info.name || 'Yuki',
-        serverVersion: info.version,
-        url: this.url,
-        talkTool: picked.name,
-        talkArgKey: picked.argKey,
-        tools,
-        viaProxy: this.viaProxy,
-        latencyMs,
-        message: picked.name
-          ? `2 AIs LIVE · ${params?.preferredName?.trim() || info.name || 'Yuki'} connected via MCP (${latencyMs}ms · ${tools.length} tools · talking via "${picked.name}")`
-          : `Connected via MCP (${latencyMs}ms · ${tools.length} tools)`,
-      };
-      return this.status;
-    } catch (err) {
-      this.disconnect();
-      const message =
-        err instanceof TypeError
-          ? 'Could not reach Yuki MCP URL from browser (CORS on static preview, or unreachable). Run locally with npm run dev for automatic /api/mcp-proxy.'
-          : err instanceof Error
-            ? err.message
-            : 'Failed to connect to Yuki MCP.';
-      this.status = {
-        ...this.status,
-        url,
-        message,
-      };
-      return this.status;
-    }
+        const list = await this.rpc('tools/list');
+        if (seq !== this.connectSeq) return this.status;
+
+        const latencyMs = Math.round(performance.now() - t0);
+        const tools: MCPTool[] = Array.isArray(list.tools)
+          ? (list.tools as MCPTool[]).map((t) => ({
+              name: t.name,
+              description: t.description,
+              inputSchema: t.inputSchema,
+            }))
+          : [];
+
+        const picked = chooseTalkTool(tools, params?.preferredTool);
+        const info = (init.serverInfo ?? {}) as { name?: string; version?: string };
+
+        this.status = {
+          connected: true,
+          name: params?.preferredName?.trim() || info.name || 'Yuki',
+          serverVersion: info.version,
+          url: this.url,
+          talkTool: picked.name,
+          talkArgKey: picked.argKey,
+          tools,
+          viaProxy: this.viaProxy,
+          latencyMs,
+          message: picked.name
+            ? `2 AIs LIVE · ${params?.preferredName?.trim() || info.name || 'Yuki'} connected via MCP (${latencyMs}ms · ${tools.length} tools · talking via "${picked.name}")`
+            : `Connected via MCP (${latencyMs}ms · ${tools.length} tools)`,
+        };
+        return this.status;
+      } catch (err) {
+        if (seq !== this.connectSeq) return this.status;
+        this.resetConnectionState();
+        const message =
+          err instanceof TypeError
+            ? 'Could not reach Yuki MCP URL (CORS on static preview, or backend unreachable). Paste your Vercel Backend URL in Settings → Yuki MCP or open your Vercel app directly.'
+            : err instanceof Error
+              ? err.message
+              : 'Failed to connect to Yuki MCP.';
+        this.status = {
+          ...this.status,
+          url,
+          message,
+        };
+        return this.status;
+      } finally {
+        if (this.activeConnectPromise === run) {
+          this.activeConnectPromise = null;
+        }
+      }
+    })();
+
+    this.activeConnectPromise = run;
+    return run;
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -291,9 +364,10 @@ export class YukiMcpBridge {
     return extractMcpText(raw);
   }
 
-  disconnect(): void {
+  private resetConnectionState(): void {
     this.sessionId = null;
     this.viaProxy = false;
+    this.protocolVersion = PROTOCOL_VERSION;
     this.status = {
       connected: false,
       name: 'Yuki',
@@ -304,6 +378,12 @@ export class YukiMcpBridge {
       viaProxy: false,
       message: 'MCP not connected yet — only 1 AI (Zohar) active.',
     };
+  }
+
+  disconnect(): void {
+    this.connectSeq += 1;
+    this.activeConnectPromise = null;
+    this.resetConnectionState();
   }
 }
 
