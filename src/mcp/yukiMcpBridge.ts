@@ -329,7 +329,7 @@ export class YukiMcpBridge {
         };
         return this.status;
       } finally {
-        if (this.activeConnectPromise === run) {
+        if (seq === this.connectSeq) {
           this.activeConnectPromise = null;
         }
       }
