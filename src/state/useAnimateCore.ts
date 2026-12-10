@@ -196,7 +196,10 @@ async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<
 }
 
 export function useAnimateCore() {
-  const [settings, setSettings] = useSaved<AnimateSettings>('settings', DEFAULT_SETTINGS);
+  const [settings, setSettings] = useSaved<AnimateSettings>('settings', {
+    ...DEFAULT_SETTINGS,
+    backendUrl: loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || '',
+  });
   const [messages, setMessages] = useSaved<AnimateMessage[]>('messages', []);
   const [memory, setMemory] = useSaved<string[]>('memory', []);
   const [proposals, setProposals] = useSaved<EvolutionProposal[]>('proposals', []);
@@ -1055,29 +1058,91 @@ export function useAnimateCore() {
     }
   }, [askYukiViaMcp]);
 
-  const connectYukiMcp = useCallback(
-    async (opts?: { url?: string; token?: string; name?: string; tool?: string }) => {
-      setOauthFeedback(null);
-      const bUrl = settingsRef.current.backendUrl.trim() || undefined;
-      let token = opts?.token ?? settingsRef.current.yukiMcpToken;
-      if (!token) {
-        let bundle = loadSavedOAuthToken();
-        if (bundle && bundle.expiresAt && Date.now() > bundle.expiresAt - 60_000) {
-          bundle = (await refreshMcpOAuthToken(bundle, bUrl)) ?? bundle;
+  const resolveValidYukiToken = useCallback(
+    async (opts?: { explicitToken?: string; forceRefresh?: boolean; backendUrl?: string }): Promise<string> => {
+      if (opts?.explicitToken?.trim()) return opts.explicitToken.trim();
+
+      const bUrl = normalizeBackendUrl(opts?.backendUrl ?? settingsRef.current.backendUrl) || undefined;
+      let bundle = loadSavedOAuthToken();
+      const manualToken = settingsRef.current.yukiMcpToken.trim();
+      // Treat settings.yukiMcpToken as a manual override ONLY if it differs from the saved OAuth access token.
+      // (Legacy versions copied bundle.accessToken into settings.yukiMcpToken, which previously shadowed refresh!)
+      const hasManualOverride = Boolean(manualToken && (!bundle || manualToken !== bundle.accessToken));
+      if (hasManualOverride) return manualToken;
+
+      if (bundle) {
+        const needsRefresh = Boolean(opts?.forceRefresh) || isTokenExpiringSoon(bundle, 5 * 60_000);
+        if (needsRefresh && bundle.refreshToken) {
+          const refreshed = await refreshMcpOAuthToken(bundle, bUrl);
+          if (refreshed) {
+            bundle = refreshed;
+            setOauthBundle(refreshed);
+            yukiMcp.updateToken(refreshed.accessToken);
+            // Clear stale mirrored token so OAuth bundle stays the clean source of truth
+            if (manualToken) {
+              setSettings((p) => (p.yukiMcpToken ? { ...p, yukiMcpToken: '' } : p));
+            }
+          }
         }
-        if (bundle?.accessToken) token = bundle.accessToken;
+        if (bundle.accessToken) return bundle.accessToken;
       }
 
-      const hasBackend = await checkBackendHealth(bUrl);
-      setBackendOnline(hasBackend);
+      return manualToken;
+    },
+    [setSettings],
+  );
+
+  const connectYukiMcp = useCallback(
+    async (opts?: {
+      url?: string;
+      token?: string;
+      name?: string;
+      tool?: string;
+      backendUrl?: string;
+      silent?: boolean;
+    }) => {
+      manualDisconnectRef.current = false;
+      setOauthFeedback(null);
+      setOauthAuthUrl(null);
+
+      const savedBundle = loadSavedOAuthToken();
+      const bUrl =
+        normalizeBackendUrl(opts?.backendUrl ?? (settingsRef.current.backendUrl || savedBundle?.backendUrl || '')) ||
+        undefined;
+
+      const health = await probeBackendHealth(bUrl);
+      setBackendOnline(health.ok);
+      setYukiServerAuth(health.yukiServerAuth);
+
+      const token = await resolveValidYukiToken({
+        explicitToken: opts?.token,
+        backendUrl: bUrl,
+      });
+
+      const targetUrl =
+        opts?.url?.trim() ||
+        settingsRef.current.yukiMcpUrl.trim() ||
+        savedBundle?.mcpUrl ||
+        health.yukiMcpUrl ||
+        YUKI_DEFAULT_MCP_URL;
+      const targetName =
+        opts?.name?.trim() ||
+        settingsRef.current.yukiMcpName.trim() ||
+        savedBundle?.companionName ||
+        health.yukiMcpName ||
+        'Yuki';
 
       const st = await yukiMcp.connect({
-        url: opts?.url ?? (settingsRef.current.yukiMcpUrl || YUKI_DEFAULT_MCP_URL),
+        url: targetUrl,
         token,
         backendUrl: bUrl,
-        preferProxy: hasBackend,
-        preferredName: opts?.name ?? settingsRef.current.yukiMcpName,
+        preferProxy: health.ok,
+        preferredName: targetName,
         preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
+        onAuthExpired: async () => {
+          const fresh = await resolveValidYukiToken({ forceRefresh: true, backendUrl: bUrl });
+          return fresh || null;
+        },
       });
       setYukiStatus(st);
       if (st.connected) {
@@ -1086,13 +1151,66 @@ export function useAnimateCore() {
         if (vlmRef.current?.getSource() === 'none') {
           setYukiEyesOn(true);
         }
-        pushMsg('system', `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name}) · Free Will & 3D Eyes armed`, {
-          twoAi: true,
-        });
+        if (opts?.silent) {
+          setEvolutionBanner(`Auto-connected ${st.name} · 2 AIs LIVE`);
+          window.setTimeout(() => setEvolutionBanner(null), 4500);
+        }
+        pushMsg(
+          'system',
+          `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name}) · Free Will & 3D Eyes armed`,
+          { twoAi: true },
+        );
       }
       return st;
     },
-    [pushMsg],
+    [pushMsg, resolveValidYukiToken],
+  );
+
+  const tryAutoConnectYuki = useCallback(
+    async (reason: string, overrideBackendUrl?: string) => {
+      if (!settingsRef.current.autoConnectYuki) return;
+      if (manualDisconnectRef.current || yukiRef.current.connected || autoConnectInFlightRef.current) return;
+
+      const savedBundle = loadSavedOAuthToken();
+      const bUrl =
+        normalizeBackendUrl(overrideBackendUrl ?? (settingsRef.current.backendUrl || savedBundle?.backendUrl || '')) ||
+        undefined;
+
+      const health = await probeBackendHealth(bUrl);
+      setBackendOnline(health.ok);
+      setYukiServerAuth(health.yukiServerAuth);
+
+      const hasBrowserCreds = Boolean(
+        savedBundle?.accessToken || savedBundle?.refreshToken || settingsRef.current.yukiMcpToken.trim(),
+      );
+      if (!hasBrowserCreds && !health.yukiServerAuth) return;
+
+      // For Animates.ai, wait until a backend bridge is online so we don't spam CORS errors on static preview
+      const targetUrl =
+        settingsRef.current.yukiMcpUrl.trim() || savedBundle?.mcpUrl || health.yukiMcpUrl || YUKI_DEFAULT_MCP_URL;
+      if (/animates\.ai/i.test(targetUrl) && !health.ok) return;
+
+      const attemptKey = `${bUrl || 'same-origin'}|${savedBundle?.savedAt ?? 0}|${health.yukiServerAuth ? 1 : 0}`;
+      if (reason !== 'oauth-sync' && reason !== 'visibility' && lastAutoAttemptBackendRef.current === attemptKey) {
+        return;
+      }
+      lastAutoAttemptBackendRef.current = attemptKey;
+
+      autoConnectInFlightRef.current = true;
+      setAutoConnectingYuki(true);
+      try {
+        await connectYukiMcp({
+          url: targetUrl,
+          name: settingsRef.current.yukiMcpName.trim() || savedBundle?.companionName || health.yukiMcpName || 'Yuki',
+          backendUrl: bUrl,
+          silent: true,
+        });
+      } finally {
+        autoConnectInFlightRef.current = false;
+        setAutoConnectingYuki(false);
+      }
+    },
+    [connectYukiMcp],
   );
 
   const startYukiOAuthSignIn = useCallback(async () => {
@@ -1106,7 +1224,7 @@ export function useAnimateCore() {
       if (res.openedExternally) {
         setOauthAuthUrl(res.authUrl);
         setOauthFeedback(
-          'Animates.ai login opened in a new browser tab (blocked inside frames). If your browser blocked the popup, tap the green "Continue to Animates.ai Login" link below!',
+          'Animates.ai login opened in a new browser tab. Once you sign in there, this page will auto-connect Yuki automatically! If the popup was blocked, tap "Continue to Animates.ai Login" below.',
         );
       }
     } catch (err) {
@@ -1116,47 +1234,133 @@ export function useAnimateCore() {
     }
   }, []);
 
-  // Re-probe backend bridge health whenever backendUrl changes
+  // Persist backendUrl, re-probe backend bridge health, and auto-connect Yuki as soon as Vercel comes online!
   useEffect(() => {
     let alive = true;
-    void checkBackendHealth(settings.backendUrl).then((ok) => {
-      if (alive) setBackendOnline(ok);
+    const clean = normalizeBackendUrl(settings.backendUrl);
+    if (clean) saveBackendUrl(clean);
+    void probeBackendHealth(clean || undefined).then((health) => {
+      if (!alive) return;
+      setBackendOnline(health.ok);
+      setYukiServerAuth(health.yukiServerAuth);
+      if (health.ok && settingsRef.current.autoConnectYuki && !yukiRef.current.connected) {
+        void tryAutoConnectYuki('backend-online', clean || undefined);
+      }
     });
     return () => {
       alive = false;
     };
-  }, [settings.backendUrl]);
+  }, [settings.backendUrl, tryAutoConnectYuki]);
 
   const disconnectYukiMcp = useCallback(() => {
-    saveOAuthToken(null);
+    manualDisconnectRef.current = true;
     yukiMcp.disconnect();
     setYukiStatus(yukiMcp.getStatus());
   }, []);
 
-  // Boot: probe WebGPU/WebXR hardware, load Vector RAG count, and complete OAuth 2.1 callback if returning from Animates.ai!
+  const signOutYukiMcp = useCallback(() => {
+    manualDisconnectRef.current = true;
+    saveOAuthToken(null);
+    setOauthBundle(null);
+    setSettings((p) => (p.yukiMcpToken ? { ...p, yukiMcpToken: '' } : p));
+    yukiMcp.disconnect();
+    setYukiStatus(yukiMcp.getStatus());
+  }, [setSettings]);
+
+  // Boot: consume ?backend= param, probe hardware, complete OAuth 2.1 callback OR auto-connect Yuki!
   useEffect(() => {
     void probeNextGenHardware().then(setHwCaps);
     void semanticMemory.loadAll().then((all) => setVectorCount(all.length));
 
+    const queryBackend = consumeBackendUrlFromQuery();
+    if (queryBackend && queryBackend !== normalizeBackendUrl(settingsRef.current.backendUrl)) {
+      setSettings((p) => ({ ...p, backendUrl: queryBackend }));
+    }
+
     void completeMcpOAuthIfPresent()
       .then(async (res) => {
-        if (!res) return;
-        setSettings((p) => ({
-          ...p,
-          yukiMcpUrl: res.mcpUrl,
-          yukiMcpName: res.companionName,
-          yukiMcpToken: res.bundle.accessToken,
-        }));
-        await connectYukiMcp({
-          url: res.mcpUrl,
-          token: res.bundle.accessToken,
-          name: res.companionName,
-        });
+        if (res) {
+          setOauthBundle(res.bundle);
+          setSettings((p) => ({
+            ...p,
+            yukiMcpUrl: res.mcpUrl,
+            yukiMcpName: res.companionName,
+            yukiMcpToken: '',
+            ...(res.backendUrl ? { backendUrl: res.backendUrl } : {}),
+          }));
+          await connectYukiMcp({
+            url: res.mcpUrl,
+            token: res.bundle.accessToken,
+            name: res.companionName,
+            backendUrl: res.backendUrl ?? queryBackend ?? undefined,
+          });
+          return;
+        }
+        await tryAutoConnectYuki('boot', queryBackend ?? undefined);
       })
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'OAuth callback failed.');
       });
-  }, [connectYukiMcp, setSettings]);
+  }, [connectYukiMcp, setSettings, tryAutoConnectYuki]);
+
+  // Cross-tab OAuth sync: if Animates.ai login completes in a popup/new tab, auto-connect this tab immediately!
+  useEffect(() => {
+    return subscribeToOAuthTokenUpdates((bundle) => {
+      setOauthBundle(bundle);
+      if (bundle?.accessToken) {
+        setOauthFeedback(null);
+        setOauthAuthUrl(null);
+        yukiMcp.updateToken(bundle.accessToken);
+        if (bundle.backendUrl && !settingsRef.current.backendUrl.trim()) {
+          setSettings((p) => ({ ...p, backendUrl: bundle.backendUrl || p.backendUrl }));
+        }
+        if (!yukiRef.current.connected) {
+          manualDisconnectRef.current = false;
+          void tryAutoConnectYuki('oauth-sync', bundle.backendUrl);
+        }
+      }
+    });
+  }, [setSettings, tryAutoConnectYuki]);
+
+  // Proactive background token refresh (3 min before expiry) + mobile tab-wake recovery
+  useEffect(() => {
+    let timer: number | null = null;
+    if (oauthBundle?.refreshToken && oauthBundle.expiresAt) {
+      const delayMs = Math.max(30_000, oauthBundle.expiresAt - Date.now() - 3 * 60_000);
+      timer = window.setTimeout(() => {
+        const bUrl = settingsRef.current.backendUrl.trim() || oauthBundle.backendUrl || undefined;
+        void refreshMcpOAuthToken(oauthBundle, bUrl).then((fresh) => {
+          if (fresh) {
+            setOauthBundle(fresh);
+            yukiMcp.updateToken(fresh.accessToken);
+          }
+        });
+      }, delayMs);
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const current = loadSavedOAuthToken();
+      if (current && current.refreshToken && isTokenExpiringSoon(current, 5 * 60_000)) {
+        const bUrl = settingsRef.current.backendUrl.trim() || current.backendUrl || undefined;
+        void refreshMcpOAuthToken(current, bUrl).then((fresh) => {
+          if (fresh) {
+            setOauthBundle(fresh);
+            yukiMcp.updateToken(fresh.accessToken);
+          }
+        });
+      }
+      if (!yukiRef.current.connected && !manualDisconnectRef.current && settingsRef.current.autoConnectYuki) {
+        void tryAutoConnectYuki('visibility');
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [oauthBundle, tryAutoConnectYuki]);
 
   // On-device 15 FPS Edge Gaze Tracking & Hand-Wave Gesture Engine when webcam is on
   useEffect(() => {
@@ -1362,6 +1566,9 @@ export function useAnimateCore() {
     lastRagHits,
     notifPerm,
     backendOnline,
+    yukiServerAuth,
+    autoConnectingYuki,
+    oauthBundle,
     oauthFeedback,
     oauthAuthUrl,
     sendMessage,
@@ -1381,6 +1588,7 @@ export function useAnimateCore() {
     connectYukiMcp,
     startYukiOAuthSignIn,
     disconnectYukiMcp,
+    signOutYukiMcp,
     connectGpuVlm,
     disconnectGpuVlm,
     resetThinkStreamMemory,
