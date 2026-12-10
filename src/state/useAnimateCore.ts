@@ -200,6 +200,13 @@ export function useAnimateCore() {
     ...DEFAULT_SETTINGS,
     backendUrl: loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || '',
   });
+  // Ensure legacy saved `backendUrl: ""` never shadows a persisted Vercel backend URL from OAuth/query param
+  useEffect(() => {
+    const recovered = loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || '';
+    if (recovered && !settingsRef.current.backendUrl.trim()) {
+      setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: recovered }));
+    }
+  }, [setSettings]);
   const [messages, setMessages] = useSaved<AnimateMessage[]>('messages', []);
   const [memory, setMemory] = useSaved<string[]>('memory', []);
   const [proposals, setProposals] = useSaved<EvolutionProposal[]>('proposals', []);
@@ -1107,74 +1114,84 @@ export function useAnimateCore() {
       silent?: boolean;
     }) => {
       manualDisconnectRef.current = false;
+      autoConnectInFlightRef.current = true;
       setOauthFeedback(null);
       setOauthAuthUrl(null);
+      if (!opts?.silent) setError(null);
 
-      const savedBundle = loadSavedOAuthToken();
-      let bUrl =
-        normalizeBackendUrl(opts?.backendUrl ?? (settingsRef.current.backendUrl || savedBundle?.backendUrl || '')) ||
-        undefined;
+      try {
+        const savedBundle = loadSavedOAuthToken();
+        let bUrl =
+          normalizeBackendUrl(opts?.backendUrl ?? (settingsRef.current.backendUrl || savedBundle?.backendUrl || '')) ||
+          undefined;
 
-      const health = await probeBackendHealth(bUrl);
-      if (health.fallbackToSameOrigin) {
-        bUrl = undefined;
-        saveBackendUrl('');
-        setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
-      }
-      backendOnlineRef.current = health.ok;
-      backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
-      setBackendOnline(health.ok);
-      setBackendDetail(health.ok ? null : health.detail ?? null);
-      setYukiServerAuth(health.yukiServerAuth);
-
-      const token = await resolveValidYukiToken({
-        explicitToken: opts?.token,
-        backendUrl: bUrl,
-      });
-
-      const targetUrl =
-        opts?.url?.trim() ||
-        settingsRef.current.yukiMcpUrl.trim() ||
-        savedBundle?.mcpUrl ||
-        health.yukiMcpUrl ||
-        YUKI_DEFAULT_MCP_URL;
-      const targetName =
-        opts?.name?.trim() ||
-        settingsRef.current.yukiMcpName.trim() ||
-        savedBundle?.companionName ||
-        health.yukiMcpName ||
-        'Yuki';
-
-      const st = await yukiMcp.connect({
-        url: targetUrl,
-        token,
-        backendUrl: bUrl,
-        preferProxy: health.ok,
-        preferredName: targetName,
-        preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
-        onAuthExpired: async () => {
-          const fresh = await resolveValidYukiToken({ forceRefresh: true, backendUrl: bUrl });
-          return fresh || null;
-        },
-      });
-      setYukiStatus(st);
-      if (st.connected) {
-        spatialAudio.playChime(587.33);
-        commandAvatarEmote('wave');
-        if (vlmRef.current?.getSource() === 'none') {
-          setYukiEyesOn(true);
+        const health = await probeBackendHealth(bUrl);
+        if (health.fallbackToSameOrigin) {
+          bUrl = undefined;
+          saveBackendUrl('');
+          setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
         }
-        if (opts?.silent) {
-          setEvolutionBanner(`Auto-connected ${st.name} · 2 AIs LIVE`);
-          window.setTimeout(() => setEvolutionBanner(null), 4500);
+        backendOnlineRef.current = health.ok;
+        backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
+        setBackendOnline(health.ok);
+        setBackendDetail(health.ok ? null : health.detail ?? null);
+        setYukiServerAuth(health.yukiServerAuth);
+
+        const token = await resolveValidYukiToken({
+          explicitToken: opts?.token,
+          backendUrl: bUrl,
+        });
+
+        const targetUrl =
+          opts?.url?.trim() ||
+          settingsRef.current.yukiMcpUrl.trim() ||
+          savedBundle?.mcpUrl ||
+          health.yukiMcpUrl ||
+          YUKI_DEFAULT_MCP_URL;
+        const targetName =
+          opts?.name?.trim() ||
+          settingsRef.current.yukiMcpName.trim() ||
+          savedBundle?.companionName ||
+          health.yukiMcpName ||
+          'Yuki';
+
+        const st = await yukiMcp.connect({
+          url: targetUrl,
+          token,
+          backendUrl: bUrl,
+          preferProxy: health.ok,
+          preferredName: targetName,
+          preferredTool: opts?.tool ?? settingsRef.current.yukiMcpTool,
+          onAuthExpired: async () => {
+            const fresh = await resolveValidYukiToken({ forceRefresh: true, backendUrl: bUrl });
+            return fresh || null;
+          },
+        });
+        setYukiStatus(st);
+        if (st.connected) {
+          spatialAudio.playChime(587.33);
+          commandAvatarEmote('wave');
+          if (vlmRef.current?.getSource() === 'none') {
+            setYukiEyesOn(true);
+          }
+          if (opts?.silent) {
+            setEvolutionBanner(`Auto-connected ${st.name} · 2 AIs LIVE`);
+            window.setTimeout(() => setEvolutionBanner(null), 4500);
+          }
+          pushMsg(
+            'system',
+            `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name}) · Free Will & 3D Eyes armed`,
+            { twoAi: true },
+          );
+        } else if (!opts?.silent) {
+          setOauthFeedbackTone('error');
+          setOauthFeedback(st.message);
+          setError(st.message);
         }
-        pushMsg(
-          'system',
-          `Yuki MCP Portal opened — 2 real AIs active (Zohar ↔ ${st.name}) · Free Will & 3D Eyes armed`,
-          { twoAi: true },
-        );
+        return st;
+      } finally {
+        autoConnectInFlightRef.current = false;
       }
-      return st;
     },
     [pushMsg, resolveValidYukiToken, setSettings],
   );
@@ -1331,7 +1348,7 @@ export function useAnimateCore() {
   useEffect(() => {
     let alive = true;
     const clean = normalizeBackendUrl(settings.backendUrl);
-    saveBackendUrl(clean);
+    if (clean) saveBackendUrl(clean);
     void probeBackendHealth(clean || undefined).then((health) => {
       if (!alive) return;
       if (health.fallbackToSameOrigin) {
