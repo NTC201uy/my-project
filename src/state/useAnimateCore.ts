@@ -11,14 +11,21 @@ import { runZoharBrain } from '../../shared/zoharBrain';
 import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
 import { yukiMcp, type YukiMcpStatus } from '../mcp';
 import {
-  checkBackendHealth,
   completeMcpOAuthIfPresent,
+  consumeBackendUrlFromQuery,
+  isTokenExpiringSoon,
+  loadSavedBackendUrl,
   loadSavedOAuthToken,
+  normalizeBackendUrl,
+  probeBackendHealth,
   refreshMcpOAuthToken,
   resolveApiUrl,
+  saveBackendUrl,
   saveOAuthToken,
   startMcpOAuthFlow,
+  subscribeToOAuthTokenUpdates,
   YUKI_DEFAULT_MCP_URL,
+  type OAuthTokenBundle,
 } from '../mcp/mcpOAuth';
 import {
   AutonomousHeartbeatWorker,
@@ -79,6 +86,7 @@ export interface AnimateSettings {
   yukiMcpTool: string;
   yukiFreeWill: boolean;
   yukiSightLoop: boolean;
+  autoConnectYuki: boolean;
   backendUrl: string;
   gpuMode: GpuQualityMode;
   weather: WeatherTheme;
@@ -113,6 +121,7 @@ export const DEFAULT_SETTINGS: AnimateSettings = {
   yukiMcpTool: '',
   yukiFreeWill: true,
   yukiSightLoop: true,
+  autoConnectYuki: true,
   backendUrl: '',
   gpuMode: 'auto',
   weather: 'storm_meadow',
@@ -226,8 +235,15 @@ export function useAnimateCore() {
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [yukiServerAuth, setYukiServerAuth] = useState(false);
+  const [autoConnectingYuki, setAutoConnectingYuki] = useState(false);
+  const [oauthBundle, setOauthBundle] = useState<OAuthTokenBundle | null>(() => loadSavedOAuthToken());
   const [oauthFeedback, setOauthFeedback] = useState<string | null>(null);
   const [oauthAuthUrl, setOauthAuthUrl] = useState<string | null>(null);
+
+  const manualDisconnectRef = useRef(false);
+  const autoConnectInFlightRef = useRef(false);
+  const lastAutoAttemptBackendRef = useRef<string | null>(null);
 
   const settingsRef = useRef(settings);
   const messagesRef = useRef(messages);
