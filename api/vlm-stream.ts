@@ -4,8 +4,8 @@ import {
   buildThinkStreamChunkPrompt,
   parseThinkStreamOutput,
   THINKSTREAM_SYSTEM_PROMPT,
-} from '../shared/thinkStreamProtocol';
-import { DEFAULT_TEXT_MODEL } from '../shared/zoharPersona';
+} from '../shared/thinkStreamProtocol.js';
+import { DEFAULT_TEXT_MODEL } from '../shared/zoharPersona.js';
 
 interface ApiRequest extends IncomingMessage {
   body?: unknown;

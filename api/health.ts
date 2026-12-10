@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getServerYukiConfig } from '../shared/yukiServerAuth';
+import { getServerYukiConfig } from '../shared/yukiServerAuth.js';
 
 export default function handler(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -16,6 +16,7 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
     JSON.stringify({
       ok: true,
       mcpOAuth: true,
+      mcpOAuthRedirect: true,
       mcpProxy: true,
       vlmStream: true,
       thinkStream: true,

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain';
+import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain.js';
 
 interface ApiRequest extends IncomingMessage {
   body?: unknown;

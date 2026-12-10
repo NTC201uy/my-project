@@ -3,7 +3,7 @@ import {
   canUseServerAuthForUrl,
   refreshServerYukiToken,
   resolveServerYukiToken,
-} from '../shared/yukiServerAuth';
+} from '../shared/yukiServerAuth.js';
 
 interface McpProxyBody {
   url?: string;

@@ -6,7 +6,7 @@ import type {
   ZoharRequest,
   ZoharResponse,
 } from './types';
-import { buildZoharSystemPrompt, DEFAULT_TEXT_MODEL } from './zoharPersona';
+import { buildZoharSystemPrompt, DEFAULT_TEXT_MODEL } from './zoharPersona.js';
 
 function speakerLabel(turn: ConversationTurn): string {
   if (turn.role === 'user') return 'User';

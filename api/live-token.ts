@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GoogleGenAI, Modality } from '@google/genai';
-import { DEFAULT_LIVE_MODEL } from '../shared/zoharPersona';
+import { DEFAULT_LIVE_MODEL } from '../shared/zoharPersona.js';
 
 interface ApiRequest extends IncomingMessage {
   body?: unknown;
