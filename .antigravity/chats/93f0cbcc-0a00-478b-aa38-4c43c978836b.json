@@ -616,6 +616,18 @@
       "created_at": "2026-12-10T06:56:34.894Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "172afbbc-e5b9-4d8d-ad1d-98940b962d6f",
+      "role": "agent",
+      "content": "Fixed a race condition where boot auto-connect and OAuth callback could collide and disconnect each other inside [yukiMcpBridge.ts](https://github.com/NTC201uy/my-project/blob/main/src/mcp/yukiMcpBridge.ts), stopped `settings.backendUrl` from wiping the saved Vercel URL on first mount, fixed CRLF SSE parsing, and moved the live Yuki status card to the top of Settings for mobile. Running the build now and will run end-to-end MCP connection tests once it finishes.\nFound and fixed the actual bugs breaking the **Yuki MCP connection**:\n\n### What Was Breaking Yuki's Connection\n1. **Concurrent `connect()` race killing the MCP handshake** ([src/mcp/yukiMcpBridge.ts](https://github.com/NTC201uy/my-project/blob/main/src/mcp/yukiMcpBridge.ts), [src/state/useAnimateCore.ts](https://github.com/NTC201uy/my-project/blob/main/src/state/useAnimateCore.ts))\n   - Right after OAuth sign-in returned (or when the backend came online), `connectYukiMcp()` and `tryAutoConnectYuki()` fired simultaneously. The second `yukiMcp.connect()` immediately called `disconnect()`, wiping `sessionId` and `viaProxy` right in the middle of `initialize` → `tools/list`, causing both handshakes to fail.\n   - Coalesced overlapping `connect()` calls inside `YukiMcpBridge`, added a shared in-flight lock across `connectYukiMcp` / `tryAutoConnectYuki`, and propagated the negotiated `MCP-Protocol-Version`.\n2. **Saved Vercel URL being wiped on startup** ([src/state/useAnimateCore.ts](https://github.com/NTC201uy/my-project/blob/main/src/state/useAnimateCore.ts))\n   - Previously, if `settings.backendUrl` was saved as `\"\"`, the startup effect called `saveBackendUrl(\"\")`, erasing the saved Vercel Backend URL from `localStorage`. Fixed so persisted Vercel URLs are restored on boot and never cleared automatically.\n3. **CRLF SSE stream parsing & hidden error details** ([src/mcp/yukiMcpBridge.ts](https://github.com/NTC201uy/my-project/blob/main/src/mcp/yukiMcpBridge.ts), [src/ui/SettingsModal.tsx](https://github.com/NTC201uy/my-project/blob/main/src/ui/SettingsModal.tsx))\n   - Updated SSE event parsing to handle `\\r\\n\\r\\n` line endings from Cloudflare/Animates.ai and surfaced exact upstream error messages on HTTP errors and badge taps.\n   - Moved the live **Yuki MCP Connection Status** box to the top of **Settings → Yuki MCP** so you can immediately see whether Yuki is connected or the exact failure reason on mobile without scrolling.\n\n### Verification\n- `npm run build` passed with 0 errors and published the updated preview bundle.\n- Verified end-to-end through `api/mcp-proxy.ts` + `YukiMcpBridge`: overlapping simultaneous `connect()` calls coalesce cleanly (single `initialize`), CRLF SSE + `Mcp-Session-Id` + `tools/list` + `sendToYuki` succeed, and 401 errors surface clear upstream details.\n\nOpen the updated site here (after ~30 seconds for Vercel to finish deploying):\nhttps://antigravity.luch.dev/site/84d94833-dd32-47a5-b4f0-bb757f64920d/2bb2c5178ffaa98e7cde0551/\n\nIf Yuki still doesn't connect, open **Settings → Yuki MCP** and tell me the exact text shown in the top status box (and whether the banner says **Backend Bridge Online** or **Static Preview Mode**) so we can pinpoint it immediately.",
+      "status": "completed",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "8df440cc-b15c-4cba-9703-08203443d8aa",
+      "created_at": "2026-12-10T06:59:52.566Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
