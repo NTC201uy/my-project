@@ -688,6 +688,18 @@
       "created_at": "2026-12-10T07:15:42.795Z",
       "sender": "ios",
       "is_cancelled": false
+    },
+    {
+      "id": "4eaf4be0-707d-48d9-9ed9-642236f1f839",
+      "role": "agent",
+      "content": "That message (`no /api backend on this domain`) confirms the exact blocker:\n\n1. **Why it happens:** `antigravity.luch.dev` only serves static HTML/JS files — it cannot run `/api/mcp-oauth` or `/api/mcp-proxy`. Because `mcp.animates.ai` and `api.animates.ai` block direct browser requests (CORS), **no browser can sign in to Yuki from a static-only host without a backend**.\n2. **Why I can't deploy it for you directly:** I checked `NTC201uy/my-project` on GitHub and there is currently **no Vercel deployment linked to this repo**, and I don't have access to your Vercel account credentials to create one on your behalf.\n\n### What I need from you to finish this permanently (30 seconds)\n1. **Deploy `NTC201uy/my-project` on Vercel once** (free, links directly so future changes auto-deploy):\n   https://vercel.com/new/import?s=https://github.com/NTC201uy/my-project\n   *(Or, if you already deployed it earlier, copy the `https://....vercel.app` URL from your Vercel dashboard.)*\n2. **Reply with that `https://....vercel.app` URL right here.**\n\nAs soon as you send that URL, I will test its `/api/health` and `/api/mcp-oauth` live and hardcode it as the app's built-in default backend so the `\"no /api backend\"` error disappears permanently and Yuki sign-in works automatically everywhere.",
+      "status": "completed",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "c76ce85d-3741-4198-86a3-6d2922f9d805",
+      "created_at": "2026-12-10T07:16:12.554Z",
+      "sender": "macOS",
+      "is_cancelled": false
     }
   ]
 }
