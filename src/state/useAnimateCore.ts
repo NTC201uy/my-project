@@ -238,6 +238,7 @@ export function useAnimateCore() {
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [backendDetail, setBackendDetail] = useState<string | null>(null);
   const [yukiServerAuth, setYukiServerAuth] = useState(false);
   const [autoConnectingYuki, setAutoConnectingYuki] = useState(false);
   const [oauthBundle, setOauthBundle] = useState<OAuthTokenBundle | null>(() => loadSavedOAuthToken());
@@ -1123,6 +1124,7 @@ export function useAnimateCore() {
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
       setBackendOnline(health.ok);
+      setBackendDetail(health.ok ? null : health.detail ?? null);
       setYukiServerAuth(health.yukiServerAuth);
 
       const token = await resolveValidYukiToken({
@@ -1196,6 +1198,7 @@ export function useAnimateCore() {
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
       setBackendOnline(health.ok);
+      setBackendDetail(health.ok ? null : health.detail ?? null);
       setYukiServerAuth(health.yukiServerAuth);
 
       const hasBrowserCreds = Boolean(
@@ -1289,12 +1292,15 @@ export function useAnimateCore() {
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
       setBackendOnline(health.ok);
+      setBackendDetail(health.ok ? null : health.detail ?? null);
       setYukiServerAuth(health.yukiServerAuth);
 
       if (!health.ok) {
-        const msg = bUrl
-          ? `Could not reach backend at ${bUrl}/api/health. Check your Vercel deployment URL or tap "Deploy Backend on Vercel (Free)" below.`
-          : 'This static preview host cannot run /api/mcp-oauth directly. Deploy on Vercel once (free, 30 sec) or paste your Vercel URL below, then tap Sign In!';
+        const msg =
+          health.detail ||
+          (bUrl
+            ? `Could not reach backend at ${bUrl}/api/health. Check your Vercel deployment URL or tap "Deploy Backend on Vercel (Free)" below.`
+            : 'This static preview host cannot run /api/mcp-oauth directly. Deploy on Vercel once (free, 30 sec) or paste your Vercel URL below, then tap Sign In!');
         setOauthFeedbackTone('error');
         setOauthFeedback(msg);
         setError(msg);
@@ -1335,6 +1341,7 @@ export function useAnimateCore() {
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
       setBackendOnline(health.ok);
+      setBackendDetail(health.ok ? null : health.detail ?? null);
       setYukiServerAuth(health.yukiServerAuth);
       if (health.ok && settingsRef.current.autoConnectYuki && !yukiRef.current.connected) {
         void tryAutoConnectYuki('backend-online', health.fallbackToSameOrigin ? undefined : clean || undefined);
@@ -1670,6 +1677,7 @@ export function useAnimateCore() {
     lastRagHits,
     notifPerm,
     backendOnline,
+    backendDetail,
     yukiServerAuth,
     autoConnectingYuki,
     oauthBundle,

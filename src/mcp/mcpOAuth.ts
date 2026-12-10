@@ -34,6 +34,10 @@ export interface BackendHealthInfo {
   yukiServerAuth: boolean;
   yukiMcpUrl?: string;
   yukiMcpName?: string;
+  /** HTTP status code from /api/health when reachable. */
+  status?: number;
+  /** Human-readable diagnostic when ok === false. */
+  detail?: string;
   /** Present when health succeeded by falling back to same-origin (e.g. saved backendUrl was stale). */
   fallbackToSameOrigin?: boolean;
 }
@@ -131,14 +135,32 @@ export function consumeBackendUrlFromQuery(): string | null {
 }
 
 async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo> {
+  const endpoint = resolveApiUrl('/api/health', backendUrl);
   try {
-    const res = await fetch(resolveApiUrl('/api/health', backendUrl), {
+    const res = await fetch(endpoint, {
       method: 'GET',
       cache: 'no-store',
     });
     const ct = res.headers.get('content-type') ?? '';
-    if (!res.ok || !ct.includes('application/json')) {
-      return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false };
+    if (!res.ok) {
+      let detail = `Backend returned HTTP ${res.status} on ${endpoint}.`;
+      if (res.status === 401 || res.status === 403) {
+        detail = `HTTP ${res.status} — Vercel Deployment Protection is blocking ${endpoint}. Turn off Vercel Authentication under Project Settings → Deployment Protection, or use your public Production Vercel URL.`;
+      } else if (res.status === 404 && !backendUrl) {
+        detail = 'Static preview host (no /api backend on this domain).';
+      }
+      return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false, status: res.status, detail };
+    }
+    if (!ct.includes('application/json')) {
+      return {
+        ok: false,
+        mcpOAuthRedirect: false,
+        yukiServerAuth: false,
+        status: res.status,
+        detail: backendUrl
+          ? `${endpoint} returned HTML instead of JSON — check that this is your Animate Vercel URL.`
+          : 'Static preview host (no /api backend on this domain).',
+      };
     }
     const data = (await res.json()) as {
       ok?: boolean;
@@ -153,9 +175,15 @@ async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo
       yukiServerAuth: Boolean(data.yukiServerAuth),
       yukiMcpUrl: typeof data.yukiMcpUrl === 'string' ? data.yukiMcpUrl : undefined,
       yukiMcpName: typeof data.yukiMcpName === 'string' ? data.yukiMcpName : undefined,
+      status: res.status,
     };
   } catch {
-    return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false };
+    return {
+      ok: false,
+      mcpOAuthRedirect: false,
+      yukiServerAuth: false,
+      detail: `Could not reach ${endpoint} (network error, offline, or blocked by CORS/Vercel protection).`,
+    };
   }
 }
 
@@ -386,7 +414,12 @@ export async function startMcpOAuthFlow(
   backendUrl?: string,
   opts?: { preferServerRedirect?: boolean },
 ): Promise<{ authUrl: string; openedExternally: boolean; popupBlocked: boolean }> {
-  const inIframe = window.self !== window.top;
+  let inIframe = false;
+  try {
+    inIframe = window.self !== window.top;
+  } catch {
+    inIframe = true;
+  }
   const cleanBackend = normalizeBackendUrl(backendUrl);
   const cleanMcp = (mcpUrl.trim() || YUKI_DEFAULT_MCP_URL).replace(/\/+$/, '');
 

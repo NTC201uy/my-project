@@ -25,6 +25,7 @@ export default function SettingsModal({
   onChange,
   yukiStatus,
   backendOnline,
+  backendDetail,
   yukiServerAuth,
   autoConnectingYuki,
   oauthBundle,
@@ -57,6 +58,7 @@ export default function SettingsModal({
   onChange: (next: AnimateSettings) => void;
   yukiStatus: YukiMcpStatus;
   backendOnline: boolean | null;
+  backendDetail?: string | null;
   yukiServerAuth: boolean;
   autoConnectingYuki: boolean;
   oauthBundle: OAuthTokenBundle | null;
@@ -194,6 +196,11 @@ export default function SettingsModal({
                 )}
                 {backendOnline === false && (
                   <div className="mt-1.5 space-y-2 text-amber-100/90">
+                    {backendDetail && (
+                      <p className="rounded-lg border border-amber-300/25 bg-black/25 px-2.5 py-1.5 font-mono text-[10px] text-amber-100">
+                        {backendDetail}
+                      </p>
+                    )}
                     <p>
                       <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>). Paste your Vercel URL below once and it stays saved permanently.
                     </p>

@@ -507,6 +507,7 @@ export default function App() {
         onChange={core.setSettings}
         yukiStatus={core.yukiStatus}
         backendOnline={core.backendOnline}
+        backendDetail={core.backendDetail}
         yukiServerAuth={core.yukiServerAuth}
         autoConnectingYuki={core.autoConnectingYuki}
         oauthBundle={core.oauthBundle}
