@@ -473,7 +473,61 @@ function attachRoutes(
           }
         }
 
-        const text = await upstream.text();
+        let text: string;
+        const upCt = (upstream.headers.get('content-type') || '').toLowerCase();
+        if (upCt.includes('text/event-stream') && upstream.body) {
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder();
+          const rpcId =
+            body.payload && typeof body.payload === 'object' && 'id' in (body.payload as Record<string, unknown>)
+              ? ((body.payload as Record<string, unknown>).id as number | string | undefined)
+              : undefined;
+          let acc = '';
+          const deadline = Date.now() + 12_000;
+          try {
+            while (Date.now() < deadline) {
+              const r = await Promise.race([
+                reader.read(),
+                new Promise<{ done: true; value: undefined }>((resolve) =>
+                  setTimeout(() => resolve({ done: true, value: undefined }), Math.max(50, deadline - Date.now())),
+                ),
+              ]);
+              if (r.done) break;
+              if (r.value) {
+                acc += decoder.decode(r.value, { stream: true });
+                const blocks = acc.split(/\r?\n\r?\n/);
+                let found = false;
+                for (let i = 0; i < blocks.length - 1; i += 1) {
+                  const data = blocks[i]
+                    .split(/\r?\n/)
+                    .filter((l) => l.startsWith('data:'))
+                    .map((l) => l.slice(5).trim())
+                    .join('\n');
+                  if (!data || data === '[DONE]') continue;
+                  try {
+                    const p = JSON.parse(data) as { id?: number | string; result?: unknown; error?: unknown };
+                    if (
+                      (rpcId !== undefined && p.id !== undefined && String(p.id) === String(rpcId)) ||
+                      p.result !== undefined ||
+                      p.error !== undefined
+                    ) {
+                      found = true;
+                      break;
+                    }
+                  } catch {
+                    // keep reading
+                  }
+                }
+                if (found) break;
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => undefined);
+          }
+          text = acc;
+        } else {
+          text = await upstream.text();
+        }
         res.statusCode = upstream.status;
         res.setHeader(
           'Content-Type',

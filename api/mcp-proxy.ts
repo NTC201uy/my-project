@@ -110,6 +110,60 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(JSON.stringify(data));
 }
 
+async function readUpstreamMcpBody(upstream: Response, expectedId?: number | string): Promise<string> {
+  const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('text/event-stream') || !upstream.body) {
+    return upstream.text();
+  }
+
+  // Streamable HTTP MCP servers may keep an SSE stream open after emitting the JSON-RPC response.
+  // Stop reading as soon as we receive the matching JSON-RPC reply so serverless never hangs until 504!
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let accumulated = '';
+  const deadline = Date.now() + 12_000;
+
+  try {
+    while (Date.now() < deadline) {
+      const remaining = Math.max(50, deadline - Date.now());
+      const readRes = await Promise.race([
+        reader.read(),
+        new Promise<{ done: true; value: undefined }>((resolve) =>
+          setTimeout(() => resolve({ done: true, value: undefined }), remaining),
+        ),
+      ]);
+      if (readRes.done) break;
+      if (readRes.value) {
+        accumulated += decoder.decode(readRes.value, { stream: true });
+        const blocks = accumulated.split(/\r?\n\r?\n/);
+        // Check all complete blocks (all except the last partial trailing segment)
+        for (let i = 0; i < blocks.length - 1; i += 1) {
+          const data = blocks[i]
+            .split(/\r?\n/)
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trim())
+            .join('\n');
+          if (!data || data === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(data) as { id?: number | string; result?: unknown; error?: unknown };
+            const idMatches =
+              expectedId !== undefined && parsed.id !== undefined && String(parsed.id) === String(expectedId);
+            if (idMatches || parsed.result !== undefined || parsed.error !== undefined) {
+              await reader.cancel().catch(() => undefined);
+              return accumulated;
+            }
+          } catch {
+            // keep reading
+          }
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return accumulated;
+}
+
 export default async function handler(req: ApiRequest, res: ServerResponse): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -176,7 +230,11 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
       }
     }
 
-    const text = await upstream.text();
+    const rpcId =
+      body.payload && typeof body.payload === 'object' && 'id' in (body.payload as Record<string, unknown>)
+        ? ((body.payload as Record<string, unknown>).id as number | string | undefined)
+        : undefined;
+    const text = await readUpstreamMcpBody(upstream, rpcId);
     res.statusCode = upstream.status;
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json; charset=utf-8');
     const sid = upstream.headers.get('mcp-session-id');
