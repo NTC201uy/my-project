@@ -1,9 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import {
-  canUseServerAuthForUrl,
-  refreshServerYukiToken,
-  resolveServerYukiToken,
-} from '../shared/yukiServerAuth.js';
+
+const DEFAULT_YUKI_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
 
 interface McpProxyBody {
   url?: string;
@@ -15,6 +12,92 @@ interface McpProxyBody {
 
 interface ApiRequest extends IncomingMessage {
   body?: unknown;
+}
+
+interface CachedServerToken {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
+}
+
+let cachedToken: CachedServerToken | null = null;
+let inflightRefresh: Promise<string | null> | null = null;
+
+function canUseServerAuthForUrl(targetUrl: string): boolean {
+  try {
+    const target = new URL(targetUrl);
+    const configured = new URL((process.env.YUKI_MCP_URL || DEFAULT_YUKI_MCP_URL).trim());
+    return target.origin.toLowerCase() === configured.origin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+async function refreshServerYukiToken(resourceUrl?: string): Promise<string | null> {
+  const refreshToken = (cachedToken?.refreshToken || process.env.YUKI_MCP_REFRESH_TOKEN || '').trim();
+  const clientId = (process.env.YUKI_MCP_CLIENT_ID || '').trim();
+  const tokenEndpoint = (process.env.YUKI_MCP_TOKEN_ENDPOINT || '').trim();
+  if (!refreshToken || !clientId || !tokenEndpoint) return null;
+
+  if (inflightRefresh) return inflightRefresh;
+
+  inflightRefresh = (async () => {
+    try {
+      const form = new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: clientId,
+        refresh_token: refreshToken,
+      });
+      const resource = (resourceUrl || process.env.YUKI_MCP_URL || DEFAULT_YUKI_MCP_URL).trim();
+      if (resource) form.set('resource', resource);
+
+      const res = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+        body: form.toString(),
+      });
+      if (!res.ok) return null;
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const accessToken = typeof data.access_token === 'string' ? data.access_token.trim() : '';
+      if (!accessToken) return null;
+
+      const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+      cachedToken = {
+        accessToken,
+        refreshToken:
+          typeof data.refresh_token === 'string' && data.refresh_token.trim()
+            ? data.refresh_token.trim()
+            : refreshToken,
+        expiresAt: Date.now() + expiresIn * 1000,
+      };
+      return accessToken;
+    } catch {
+      return null;
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+
+  return inflightRefresh;
+}
+
+async function resolveServerYukiToken(targetUrl: string): Promise<string | null> {
+  if (!canUseServerAuthForUrl(targetUrl)) return null;
+
+  if (cachedToken?.accessToken) {
+    if (!cachedToken.expiresAt || Date.now() < cachedToken.expiresAt - 120_000) {
+      return cachedToken.accessToken;
+    }
+    const refreshed = await refreshServerYukiToken(targetUrl);
+    if (refreshed) return refreshed;
+    return cachedToken.accessToken;
+  }
+
+  const envToken = (process.env.YUKI_MCP_TOKEN || '').trim();
+  if (envToken) return envToken;
+
+  return refreshServerYukiToken(targetUrl);
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -62,7 +145,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
     let usedServerAuth = false;
     let authToken = clientToken;
     if (!authToken) {
-      const serverToken = await resolveServerYukiToken(process.env, body.url);
+      const serverToken = await resolveServerYukiToken(body.url);
       if (serverToken) {
         authToken = serverToken;
         usedServerAuth = true;
@@ -86,13 +169,8 @@ export default async function handler(req: ApiRequest, res: ServerResponse): Pro
 
     let upstream = await forward(authToken);
 
-    // If server-side token expired, automatically refresh via YUKI_MCP_REFRESH_TOKEN and retry once.
-    if (
-      (upstream.status === 401 || upstream.status === 403) &&
-      usedServerAuth &&
-      canUseServerAuthForUrl(body.url, process.env)
-    ) {
-      const refreshed = await refreshServerYukiToken(process.env, body.url);
+    if ((upstream.status === 401 || upstream.status === 403) && usedServerAuth && canUseServerAuthForUrl(body.url)) {
+      const refreshed = await refreshServerYukiToken(body.url);
       if (refreshed) {
         upstream = await forward(refreshed);
       }

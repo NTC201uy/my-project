@@ -1,17 +1,29 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getServerYukiConfig } from '../shared/yukiServerAuth.js';
+
+const DEFAULT_YUKI_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
 
 export default function handler(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     res.end();
     return;
   }
-  const yukiCfg = getServerYukiConfig(process.env);
+
+  const configuredUrl = (process.env.YUKI_MCP_URL || DEFAULT_YUKI_MCP_URL).trim();
+  const configuredName = (process.env.YUKI_MCP_NAME || 'Yuki').trim();
+  const hasToken = Boolean((process.env.YUKI_MCP_TOKEN || '').trim());
+  const hasRefresh = Boolean(
+    (process.env.YUKI_MCP_REFRESH_TOKEN || '').trim() &&
+      (process.env.YUKI_MCP_CLIENT_ID || '').trim() &&
+      (process.env.YUKI_MCP_TOKEN_ENDPOINT || '').trim(),
+  );
+
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
   res.end(
     JSON.stringify({
       ok: true,
@@ -20,9 +32,9 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
       mcpProxy: true,
       vlmStream: true,
       thinkStream: true,
-      yukiServerAuth: yukiCfg.enabled,
-      yukiMcpUrl: yukiCfg.configuredUrl,
-      yukiMcpName: yukiCfg.configuredName,
+      yukiServerAuth: hasToken || hasRefresh,
+      yukiMcpUrl: configuredUrl,
+      yukiMcpName: configuredName,
     }),
   );
 }
