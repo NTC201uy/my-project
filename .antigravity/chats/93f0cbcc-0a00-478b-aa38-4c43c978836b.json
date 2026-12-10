@@ -580,6 +580,18 @@
       "created_at": "2026-12-10T06:48:23.699Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "0e8d4428-93e1-4c15-8180-243c138a0525",
+      "role": "user",
+      "content": "Try again",
+      "status": "pending",
+      "model": "auto",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-10T06:49:35.394Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
