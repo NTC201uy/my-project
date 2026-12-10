@@ -3,20 +3,21 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { GoogleGenAI, Modality } from '@google/genai';
 import { loadEnv, type Connect, type Plugin } from 'vite';
-import type { ConversationTurn, EvolutionProposal } from '../shared/types';
+import type { ConversationTurn, EvolutionProposal } from '../shared/types.js';
 import {
   buildThinkStreamChunkPrompt,
   parseThinkStreamOutput,
   THINKSTREAM_SYSTEM_PROMPT,
-} from '../shared/thinkStreamProtocol';
-import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain';
-import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../shared/zoharPersona';
+} from '../shared/thinkStreamProtocol.js';
+import { runZoharBrain, sanitizeZoharRequest } from '../shared/zoharBrain.js';
+import { DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL } from '../shared/zoharPersona.js';
+import { handleMcpOAuthRequest } from '../shared/mcpOAuthServer.js';
 import {
   canUseServerAuthForUrl,
   getServerYukiConfig,
   refreshServerYukiToken,
   resolveServerYukiToken,
-} from '../shared/yukiServerAuth';
+} from '../shared/yukiServerAuth.js';
 
 function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -66,6 +67,7 @@ function attachRoutes(
     sendJson(res, 200, {
       ok: true,
       mcpOAuth: true,
+      mcpOAuthRedirect: true,
       mcpProxy: true,
       vlmStream: true,
       thinkStream: true,
@@ -489,154 +491,10 @@ function attachRoutes(
     })().catch(next);
   });
 
-  // 4. POST /api/mcp-oauth — MCP OAuth 2.1 + PKCE Discovery, Dynamic Registration & Token Exchange
+  // 4. GET/POST /api/mcp-oauth — MCP OAuth 2.1 + PKCE Discovery, Dynamic Registration, Cookie Redirect & Token Exchange
   middlewares.use('/api/mcp-oauth', (req, res, next) => {
-    setCors(res);
-    if (req.method === 'OPTIONS') {
-      res.statusCode = 204;
-      res.end();
-      return;
-    }
-    if (req.method !== 'POST') {
-      sendJson(res, 405, { error: 'Use POST /api/mcp-oauth.' });
-      return;
-    }
-
-    void (async () => {
-      try {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const action = String(body.action || '');
-
-        if (action === 'prepare') {
-          const mcpUrl = String(body.mcpUrl || '').trim();
-          const redirectUri = String(body.redirectUri || '').trim();
-          if (!/^https?:\/\//i.test(mcpUrl)) {
-            sendJson(res, 400, { error: 'Valid mcpUrl required.' });
-            return;
-          }
-
-          // Step A: Probe protected resource metadata URL from 401 WWW-Authenticate or RFC 9728 well-known path
-          const parsedUrl = new URL(mcpUrl);
-          const wellKnownResource = `${parsedUrl.origin}/.well-known/oauth-protected-resource${parsedUrl.pathname}`;
-          let resourceMetaUrl = wellKnownResource;
-
-          const probe = await fetch(mcpUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
-          }).catch(() => null);
-
-          const wwwAuth = probe?.headers.get('www-authenticate') ?? '';
-          const rmMatch = wwwAuth.match(/resource_metadata="([^"]+)"/i);
-          if (rmMatch?.[1]) resourceMetaUrl = rmMatch[1];
-
-          const rmRes = await fetch(resourceMetaUrl);
-          if (!rmRes.ok) {
-            sendJson(res, 502, { error: `OAuth resource metadata fetch failed (${rmRes.status}).` });
-            return;
-          }
-          const rm = (await rmRes.json()) as {
-            resource?: string;
-            authorization_servers?: string[];
-            scopes_supported?: string[];
-          };
-
-          const authIssuer = rm.authorization_servers?.[0];
-          if (!authIssuer) {
-            sendJson(res, 502, { error: 'No authorization_servers found in MCP OAuth metadata.' });
-            return;
-          }
-
-          // Step B: Authorization Server Metadata (RFC 8414)
-          const asRes = await fetch(`${authIssuer.replace(/\/$/, '')}/.well-known/oauth-authorization-server`);
-          if (!asRes.ok) {
-            sendJson(res, 502, { error: `Auth server metadata failed (${asRes.status}).` });
-            return;
-          }
-          const asMeta = (await asRes.json()) as {
-            authorization_endpoint?: string;
-            token_endpoint?: string;
-            registration_endpoint?: string;
-          };
-
-          if (!asMeta.authorization_endpoint || !asMeta.token_endpoint || !asMeta.registration_endpoint) {
-            sendJson(res, 502, { error: 'Auth server missing OAuth 2.1 endpoints.' });
-            return;
-          }
-
-          // Step C: Dynamic Client Registration (RFC 7591) for public PKCE client
-          const regRes = await fetch(asMeta.registration_endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              client_name: 'Animate 3D Observatory',
-              redirect_uris: [redirectUri],
-              grant_types: ['authorization_code', 'refresh_token'],
-              response_types: ['code'],
-              token_endpoint_auth_method: 'none',
-            }),
-          });
-          if (!regRes.ok) {
-            const errTxt = await regRes.text().catch(() => '');
-            sendJson(res, 502, { error: `Dynamic client registration failed (${regRes.status}): ${errTxt.slice(0, 180)}` });
-            return;
-          }
-          const reg = (await regRes.json()) as { client_id?: string };
-
-          sendJson(res, 200, {
-            authorizationEndpoint: asMeta.authorization_endpoint,
-            tokenEndpoint: asMeta.token_endpoint,
-            clientId: reg.client_id,
-            resource: rm.resource || mcpUrl,
-            scope: (rm.scopes_supported ?? ['mcp:connect:yuki', 'mcp:ask', 'mcp:say', 'mcp:events', 'offline_access']).join(' '),
-          });
-          return;
-        }
-
-        if (action === 'exchange') {
-          const form = new URLSearchParams({
-            grant_type: 'authorization_code',
-            client_id: String(body.clientId || ''),
-            code: String(body.code || ''),
-            code_verifier: String(body.codeVerifier || ''),
-            redirect_uri: String(body.redirectUri || ''),
-          });
-          if (body.resource) form.set('resource', String(body.resource));
-
-          const tokRes = await fetch(String(body.tokenEndpoint || ''), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: form.toString(),
-          });
-          const tokData = (await tokRes.json().catch(() => ({}))) as Record<string, unknown>;
-          sendJson(res, tokRes.status, tokData);
-          return;
-        }
-
-        if (action === 'refresh') {
-          const form = new URLSearchParams({
-            grant_type: 'refresh_token',
-            client_id: String(body.clientId || ''),
-            refresh_token: String(body.refreshToken || ''),
-          });
-          if (body.resource) form.set('resource', String(body.resource));
-
-          const tokRes = await fetch(String(body.tokenEndpoint || ''), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: form.toString(),
-          });
-          const tokData = (await tokRes.json().catch(() => ({}))) as Record<string, unknown>;
-          sendJson(res, tokRes.status, tokData);
-          return;
-        }
-
-        sendJson(res, 400, { error: 'Unknown OAuth action.' });
-      } catch (err) {
-        console.error('[Animate /api/mcp-oauth]', err);
-        sendJson(res, 500, { error: err instanceof Error ? err.message : 'OAuth error.' });
-      }
-    })().catch(next);
+    const mergedEnv = { ...process.env, ...getEnv() };
+    void handleMcpOAuthRequest(req, res, mergedEnv).catch(next);
   });
 
   // 5. POST /api/evolve — persists Zohar <-> Yuki upgrade proposals & dialogue digest
