@@ -283,18 +283,19 @@ export async function discoverAndRegisterOAuth(
     `${parsedMcp.origin}/.well-known/oauth-protected-resource`,
   );
 
-  let rm: {
+  interface ProtectedResourceMetadata {
     resource?: string;
     authorization_servers?: string[];
     scopes_supported?: string[];
-  } | null = null;
+  }
+  let rm: ProtectedResourceMetadata | null = null;
   let lastRmStatus = 0;
   for (const candidate of Array.from(new Set(resourceMetaCandidates))) {
     const rmRes = await fetch(candidate).catch(() => null);
     if (!rmRes) continue;
     lastRmStatus = rmRes.status;
     if (!rmRes.ok) continue;
-    const parsed = (await rmRes.json().catch(() => null)) as typeof rm;
+    const parsed = (await rmRes.json().catch(() => null)) as ProtectedResourceMetadata | null;
     if (parsed?.authorization_servers?.length) {
       rm = parsed;
       break;
