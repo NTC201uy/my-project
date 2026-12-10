@@ -205,13 +205,13 @@ export default function SettingsModal({
                       <code className="text-white">mcp.animates.ai</code> blocks direct browser CORS, so Sign-In needs our included <code className="text-white">/api/mcp-oauth</code> backend (free 30-sec Vercel deploy or local <code className="text-white">npm run dev</code>). Paste your Vercel URL below once and it stays saved permanently.
                     </p>
                     <a
-                      href="https://vercel.com/new/clone?repository-url=https://github.com/NTC201uy/my-project"
+                      href="https://vercel.com/new/import?s=https://github.com/NTC201uy/my-project"
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-semibold text-slate-950 hover:bg-slate-200"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
-                      Deploy Backend on Vercel (Free)
+                      Connect Repo on Vercel (Free)
                     </a>
                   </div>
                 )}
