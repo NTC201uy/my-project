@@ -5,7 +5,7 @@ import type {
   WorldAction,
   ZoharRequest,
   ZoharResponse,
-} from './types';
+} from './types.js';
 import { buildZoharSystemPrompt, DEFAULT_TEXT_MODEL } from './zoharPersona.js';
 
 function speakerLabel(turn: ConversationTurn): string {
