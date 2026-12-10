@@ -172,26 +172,64 @@ export default function App() {
             <div className="leading-tight">
               <div className="flex items-center gap-2">
                 <h1 className="text-sm font-semibold tracking-tight text-white">Animate</h1>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ${
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (core.yukiStatus.connected) {
+                      setSettingsTab('mcp');
+                      setSettingsOpen(true);
+                    } else if (
+                      core.oauthBundle?.accessToken ||
+                      core.oauthBundle?.refreshToken ||
+                      core.yukiServerAuth ||
+                      core.settings.yukiMcpToken.trim()
+                    ) {
+                      void core.connectYukiMcp();
+                    } else {
+                      setSettingsTab('mcp');
+                      setSettingsOpen(true);
+                    }
+                  }}
+                  title={
                     core.yukiStatus.connected
-                      ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/45'
-                      : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
+                      ? 'Yuki MCP settings'
+                      : core.oauthBundle || core.yukiServerAuth
+                        ? 'Tap to reconnect Yuki'
+                        : 'Open Yuki MCP sign-in'
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide transition ${
+                    core.yukiStatus.connected
+                      ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/45 hover:bg-emerald-500/35'
+                      : core.autoConnectingYuki
+                        ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/45'
+                        : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/30'
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      core.yukiStatus.connected ? 'bg-emerald-300 animate-pulse' : 'bg-sky-300'
+                      core.yukiStatus.connected
+                        ? 'bg-emerald-300 animate-pulse'
+                        : core.autoConnectingYuki
+                          ? 'bg-amber-300 animate-pulse'
+                          : 'bg-sky-300'
                     }`}
                   />
-                  {core.yukiStatus.connected ? `2 AIs · MCP LIVE` : '1 AI · ZOHAR'}
-                </span>
+                  {core.yukiStatus.connected
+                    ? '2 AIs · MCP LIVE'
+                    : core.autoConnectingYuki
+                      ? 'AUTO-CONNECTING YUKI…'
+                      : '1 AI · ZOHAR'}
+                </button>
               </div>
               <p className="text-[11px] text-slate-400">
                 {core.liveDetail ||
                   (core.yukiStatus.connected
                     ? `Zohar ↔ ${core.yukiStatus.name} via MCP`
-                    : 'Connect Yuki MCP in Settings for 2 real AIs')}
+                    : core.autoConnectingYuki
+                      ? 'Restoring saved Yuki session…'
+                      : core.yukiServerAuth || core.oauthBundle
+                        ? 'Tap badge to reconnect Yuki instantly'
+                        : 'Connect Yuki MCP in Settings for 2 real AIs')}
               </p>
             </div>
           </div>
@@ -469,11 +507,15 @@ export default function App() {
         onChange={core.setSettings}
         yukiStatus={core.yukiStatus}
         backendOnline={core.backendOnline}
+        yukiServerAuth={core.yukiServerAuth}
+        autoConnectingYuki={core.autoConnectingYuki}
+        oauthBundle={core.oauthBundle}
         oauthFeedback={core.oauthFeedback}
         oauthAuthUrl={core.oauthAuthUrl}
         onConnectYuki={core.connectYukiMcp}
         onStartYukiOAuth={core.startYukiOAuthSignIn}
         onDisconnectYuki={core.disconnectYukiMcp}
+        onSignOutYuki={core.signOutYukiMcp}
         vision={core.vision}
         onConnectGpuVlm={core.connectGpuVlm}
         onDisconnectGpuVlm={core.disconnectGpuVlm}
