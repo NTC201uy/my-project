@@ -94,6 +94,7 @@ export class YukiMcpBridge {
   private sessionId: string | null = null;
   private viaProxy = false;
   private nextId = 1;
+  private onAuthExpired: (() => Promise<string | null>) | null = null;
   private status: YukiMcpStatus = {
     connected: false,
     name: 'Yuki',
@@ -107,6 +108,11 @@ export class YukiMcpBridge {
 
   getStatus(): YukiMcpStatus {
     return this.status;
+  }
+
+  /** Seamlessly swaps in a freshly refreshed OAuth access token without dropping the MCP session. */
+  updateToken(token: string): void {
+    this.token = token.trim();
   }
 
   private async postRaw(payload: Record<string, unknown>, useProxy = this.viaProxy): Promise<Response> {
@@ -133,7 +139,11 @@ export class YukiMcpBridge {
     return fetch(this.url, { method: 'POST', headers, body: JSON.stringify(payload) });
   }
 
-  private async rpc(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  private async rpc(
+    method: string,
+    params: Record<string, unknown> = {},
+    retriedAuth = false,
+  ): Promise<Record<string, unknown>> {
     const id = this.nextId++;
     const payload = { jsonrpc: '2.0', id, method, params };
 
@@ -151,6 +161,15 @@ export class YukiMcpBridge {
         }
       } else {
         throw err;
+      }
+    }
+
+    if ((response.status === 401 || response.status === 403) && !retriedAuth && this.onAuthExpired) {
+      const freshToken = await this.onAuthExpired().catch(() => null);
+      if (freshToken && freshToken !== this.token) {
+        this.token = freshToken;
+        if (method === 'initialize') this.sessionId = null;
+        return this.rpc(method, params, true);
       }
     }
 
@@ -176,6 +195,7 @@ export class YukiMcpBridge {
     preferProxy?: boolean;
     preferredName?: string;
     preferredTool?: string;
+    onAuthExpired?: () => Promise<string | null>;
   }): Promise<YukiMcpStatus> {
     this.disconnect();
     const url = params?.url?.trim() ?? '';
@@ -187,6 +207,7 @@ export class YukiMcpBridge {
     this.url = url;
     this.token = params?.token?.trim() ?? '';
     this.backendUrl = params?.backendUrl?.trim() ?? '';
+    this.onAuthExpired = params?.onAuthExpired ?? null;
     // Skip wasted CORS preflight for mcp.animates.ai when a backend proxy is available
     this.viaProxy = Boolean(params?.preferProxy || (this.backendUrl && /animates\.ai/i.test(url)));
 
