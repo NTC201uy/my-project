@@ -1207,6 +1207,7 @@ export function useAnimateCore() {
         undefined;
 
       const health = await probeBackendHealth(bUrl);
+      if (manualDisconnectRef.current || yukiRef.current.connected || autoConnectInFlightRef.current) return;
       if (health.fallbackToSameOrigin) {
         bUrl = undefined;
         saveBackendUrl('');
@@ -1301,6 +1302,7 @@ export function useAnimateCore() {
 
       // Otherwise probe backend health once (handles fresh Vercel deploys or newly pasted backend URLs)
       const health = await probeBackendHealth(bUrl);
+      if (manualDisconnectRef.current || yukiRef.current.connected || autoConnectInFlightRef.current) return;
       if (health.fallbackToSameOrigin) {
         bUrl = undefined;
         saveBackendUrl('');

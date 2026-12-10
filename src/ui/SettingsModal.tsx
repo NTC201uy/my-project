@@ -273,6 +273,27 @@ export default function SettingsModal({
                 </div>
               )}
 
+              {/* Live Yuki MCP Connection Status (visible immediately without scrolling on mobile) */}
+              <div
+                className={`rounded-xl p-3 ${
+                  yukiStatus.connected
+                    ? 'border border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                    : 'border border-white/10 bg-white/5 text-slate-300'
+                }`}
+              >
+                <p className="font-semibold">{yukiStatus.message}</p>
+                {yukiStatus.tools.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px]">
+                    {yukiStatus.tools.slice(0, 15).map((t) => (
+                      <li key={t.name}>
+                        <span className="font-mono">{t.name}</span>
+                        {t.description ? ` — ${t.description}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
               {oauthBundle?.accessToken && (
                 <div className="space-y-2 rounded-xl border border-sky-400/25 bg-sky-500/10 p-3 text-[11px] text-sky-100">
                   <div className="flex items-center justify-between gap-2">
@@ -409,26 +430,6 @@ export default function SettingsModal({
                     <LogOut className="h-3.5 w-3.5" />
                     Sign Out
                   </button>
-                )}
-              </div>
-
-              <div
-                className={`rounded-xl p-3 ${
-                  yukiStatus.connected
-                    ? 'border border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
-                    : 'border border-white/10 bg-white/5 text-slate-300'
-                }`}
-              >
-                <p className="font-semibold">{yukiStatus.message}</p>
-                {yukiStatus.tools.length > 0 && (
-                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px]">
-                    {yukiStatus.tools.slice(0, 15).map((t) => (
-                      <li key={t.name}>
-                        <span className="font-mono">{t.name}</span>
-                        {t.description ? ` — ${t.description}` : ''}
-                      </li>
-                    ))}
-                  </ul>
                 )}
               </div>
             </div>
