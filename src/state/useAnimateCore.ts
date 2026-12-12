@@ -566,7 +566,11 @@ export function useAnimateCore() {
       if (!yukiRef.current.connected) return undefined;
       setThinking('yuki_mcp');
       try {
-        const enriched = buildYukiPerceptionPrompt(promptForYuki, {
+        const savedMemoryContext = memoryRef.current.slice(-10);
+        const memoryPrefix = savedMemoryContext.length > 0
+          ? `[Animate long-term memory — relevant background for this conversation]\n${savedMemoryContext.map((note) => `- ${note}`).join('\n')}\n\n`
+          : '';
+        const enriched = buildYukiPerceptionPrompt(`${memoryPrefix}${promptForYuki}`, {
           weather: settingsRef.current.weather,
           vision: visionRef.current,
           freeWillOn: settingsRef.current.yukiFreeWill,
@@ -658,7 +662,7 @@ export function useAnimateCore() {
         lastActivityRef.current = Date.now();
       }
     },
-    [activeUpgradesList, animateVoice, applyWorldAction, askYukiViaMcp, pushMsg, runEvolutionCycle],
+    [activeUpgradesList, animateVoice, applyWorldAction, askYukiViaMcp, pushMsg, runEvolutionCycle, setMemory],
   );
 
   // Configure StreamingVLM engine callbacks once
@@ -876,6 +880,22 @@ export function useAnimateCore() {
       pushMsg('user', text);
 
       try {
+        const explicitMemory = text.match(/^(?:please\\s+)?(?:remember|don't forget)(?:\\s+that)?\\s+(.+)$/i);
+        if (explicitMemory?.[1]?.trim()) {
+          const note = explicitMemory[1].trim().slice(0, 500);
+          const nextMemory = [
+            ...memoryRef.current.filter((item) => item.toLowerCase() !== note.toLowerCase()),
+            note,
+          ].slice(-60);
+          memoryRef.current = nextMemory;
+          setMemory(nextMemory);
+          await semanticMemory.upsert(note, settingsRef.current.geminiKey);
+          const allMemories = await semanticMemory.loadAll();
+          setVectorCount(allMemories.length);
+          pushMsg('system', `Saved to long-term memory: ${note}`);
+          return;
+        }
+
         const frames = vlmRef.current?.getTemporalBurst(4);
         if (vlmRef.current && vlmRef.current.getSource() !== 'none' && settingsRef.current.thinkStreamMode) {
           vlmRef.current.sendThinkStreamQuery(text);
