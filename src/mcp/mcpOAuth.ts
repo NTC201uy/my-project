@@ -408,11 +408,19 @@ export function buildServerOAuthStartUrl(opts: {
  *   This eliminates iOS popup blocking, iframe storage partitioning, and StrictMode double-exchange!
  * - Fallback path (for older Vercel deploys): uses `POST /api/mcp-oauth` (`prepare` -> `exchange`).
  */
+/**
+ * Starts the single supported MCP sign-in flow: server-assisted OAuth 2.1 + PKCE.
+ * The backend performs discovery, dynamic client registration, code exchange, and callback
+ * handling. The browser no longer creates a second PKCE session or exchanges tokens itself.
+ *
+ * The fourth argument remains accepted for call-site compatibility, but no longer selects
+ * a legacy browser-based flow.
+ */
 export async function startMcpOAuthFlow(
   mcpUrl: string,
   companionName = 'Yuki',
   backendUrl?: string,
-  opts?: { preferServerRedirect?: boolean },
+  _opts?: { preferServerRedirect?: boolean },
 ): Promise<{ authUrl: string; openedExternally: boolean; popupBlocked: boolean }> {
   let inIframe = false;
   try {
@@ -420,100 +428,20 @@ export async function startMcpOAuthFlow(
   } catch {
     inIframe = true;
   }
-  const cleanBackend = normalizeBackendUrl(backendUrl);
-  const cleanMcp = (mcpUrl.trim() || YUKI_DEFAULT_MCP_URL).replace(/\/+$/, '');
 
-  // Preferred zero-await server-assisted flow (synchronous user-gesture navigation!)
-  if (opts?.preferServerRedirect) {
-    const startUrl = buildServerOAuthStartUrl({
-      mcpUrl: cleanMcp,
-      companionName,
-      backendUrl: cleanBackend || undefined,
-    });
-    if (inIframe) {
-      const popup = window.open(startUrl, '_blank');
-      return { authUrl: startUrl, openedExternally: true, popupBlocked: !popup };
-    }
-    window.location.assign(startUrl);
-    return { authUrl: startUrl, openedExternally: false, popupBlocked: false };
+  const startUrl = buildServerOAuthStartUrl({
+    mcpUrl,
+    companionName,
+    backendUrl: normalizeBackendUrl(backendUrl) || undefined,
+  });
+
+  if (inIframe) {
+    const popup = window.open(startUrl, '_blank');
+    return { authUrl: startUrl, openedExternally: true, popupBlocked: !popup };
   }
 
-  // Fallback client-PKCE flow (for legacy backends without GET /api/mcp-oauth?action=start)
-  const redirectUri = `${window.location.origin}${window.location.pathname}`;
-  const preOpenedPopup = inIframe ? window.open('', '_blank') : null;
-
-  try {
-    const { verifier, challenge } = await createPkcePair();
-    const stateBytes = new Uint8Array(16);
-    crypto.getRandomValues(stateBytes);
-    const state = base64Url(stateBytes);
-
-    const prep = await postOAuthProxy(
-      'prepare',
-      {
-        mcpUrl: cleanMcp,
-        redirectUri,
-      },
-      cleanBackend || undefined,
-    );
-
-    const authorizationEndpoint = String(prep.authorizationEndpoint || '');
-    const tokenEndpoint = String(prep.tokenEndpoint || '');
-    const clientId = String(prep.clientId || '');
-    const scope = String(prep.scope || 'mcp:connect:yuki mcp:ask mcp:say mcp:events offline_access');
-    const resource = String(prep.resource || cleanMcp);
-
-    if (!authorizationEndpoint || !tokenEndpoint || !clientId) {
-      throw new Error('Incomplete OAuth 2.1 discovery response from MCP authorization server.');
-    }
-
-    const pending: PendingOAuthSession = {
-      state,
-      codeVerifier: verifier,
-      clientId,
-      tokenEndpoint,
-      redirectUri,
-      mcpUrl: cleanMcp,
-      companionName,
-      backendUrl: cleanBackend || undefined,
-      createdAt: Date.now(),
-    };
-    localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-    try {
-      sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
-    } catch {
-      // ignore sessionStorage errors
-    }
-
-    const authUrl = new URL(authorizationEndpoint);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('client_id', clientId);
-    authUrl.searchParams.set('redirect_uri', redirectUri);
-    authUrl.searchParams.set('scope', scope);
-    authUrl.searchParams.set('state', state);
-    authUrl.searchParams.set('code_challenge', challenge);
-    authUrl.searchParams.set('code_challenge_method', 'S256');
-    authUrl.searchParams.set('resource', resource);
-
-    const finalUrl = authUrl.toString();
-
-    if (inIframe) {
-      if (preOpenedPopup && !preOpenedPopup.closed) {
-        preOpenedPopup.location.href = finalUrl;
-        return { authUrl: finalUrl, openedExternally: true, popupBlocked: false };
-      }
-      const popup = window.open(finalUrl, '_blank');
-      return { authUrl: finalUrl, openedExternally: true, popupBlocked: !popup };
-    }
-
-    window.location.assign(finalUrl);
-    return { authUrl: finalUrl, openedExternally: false, popupBlocked: false };
-  } catch (err) {
-    if (preOpenedPopup && !preOpenedPopup.closed) {
-      preOpenedPopup.close();
-    }
-    throw err;
-  }
+  window.location.assign(startUrl);
+  return { authUrl: startUrl, openedExternally: false, popupBlocked: false };
 }
 
 function stripOAuthParamsFromUrl(): void {
