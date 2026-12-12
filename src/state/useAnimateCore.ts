@@ -880,7 +880,7 @@ export function useAnimateCore() {
       pushMsg('user', text);
 
       try {
-        const explicitMemory = text.match(/^(?:please\\s+)?(?:remember|don't forget)(?:\\s+that)?\\s+(.+)$/i);
+        const explicitMemory = text.match(/^(?:please\s+)?(?:remember|don't forget)(?:\s+that)?\s+(.+)$/i);
         if (explicitMemory?.[1]?.trim()) {
           const note = explicitMemory[1].trim().slice(0, 500);
           const nextMemory = [
