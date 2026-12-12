@@ -53,7 +53,6 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
 type YukiInboundEvent = { id: string; sequence: number; type: 'message'; sender: string; message: string; timestamp: number; conversationId: string };
 const yukiInboundEvents: YukiInboundEvent[] = [];
 const seenYukiInboundIds = new Set<string>();
-const acknowledgedYukiInboundIds = new Set<string>();
 let nextYukiInboundSequence = 1;
 const yukiBrowserSessions = new Map<string, number>();
 
@@ -113,7 +112,7 @@ function attachRoutes(
       if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
       if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
       // Keep messages visible until the browser confirms the complete Zohar → Yuki round-trip.
-      const events = yukiInboundEvents.filter((event) => !acknowledgedYukiInboundIds.has(event.id)).slice(0, 40);
+      const events = yukiInboundEvents.slice(0, 40);
       sendJson(res, 200, { ok: true, events, serverTime: Date.now() });
       return;
     }
@@ -168,7 +167,6 @@ function attachRoutes(
           for (let i = yukiInboundEvents.length - 1; i >= 0; i -= 1) {
             if (acknowledged.has(yukiInboundEvents[i].id)) yukiInboundEvents.splice(i, 1);
           }
-          for (const id of ids) acknowledgedYukiInboundIds.delete(id);
           sendJson(res, 200, { ok: true, acknowledged: ids.length });
           return;
         }
