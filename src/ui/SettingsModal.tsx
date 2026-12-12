@@ -373,14 +373,6 @@ export default function SettingsModal({
                 value={settings.yukiMcpUrl}
                 onChange={(e) => patch({ yukiMcpUrl: e.target.value })}
               />
-              <input
-                type="password"
-                className={inputCls}
-                placeholder="Optional: manual Bearer token override"
-                value={settings.yukiMcpToken}
-                onChange={(e) => patch({ yukiMcpToken: e.target.value })}
-                autoComplete="off"
-              />
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
