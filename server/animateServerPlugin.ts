@@ -93,6 +93,11 @@ function attachRoutes(
     setCors(res);
     if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
     if (req.method === 'GET') {
+      const env = { ...process.env, ...getEnv() };
+      const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
+      const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+      if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
+      if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
       const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
       const since = Number(rawSince || 0);
       const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
