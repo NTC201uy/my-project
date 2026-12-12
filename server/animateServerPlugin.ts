@@ -109,7 +109,6 @@ function attachRoutes(
       const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
       if (sessionId && !isBrowserSession) yukiBrowserSessions.delete(sessionId);
       if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
-      if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
       if (!isBrowserSession && new URL(req.url || '/', 'http://localhost').searchParams.get('session') === '1') {
         const id = randomBytes(32).toString('hex');
         yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
@@ -117,6 +116,7 @@ function attachRoutes(
         sendJson(res, 200, { ok: true, session: 'created', expiresIn: 28800 });
         return;
       }
+      if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
       const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
       const since = Number(rawSince || 0);
       const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
