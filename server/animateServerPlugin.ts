@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { GoogleGenAI, Modality } from '@google/genai';
@@ -52,6 +53,7 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
 type YukiInboundEvent = { id: string; type: 'message'; sender: string; message: string; timestamp: number; conversationId?: string };
 const yukiInboundEvents: YukiInboundEvent[] = [];
 const seenYukiInboundIds = new Set<string>();
+const yukiBrowserSessions = new Map<string, number>();
 
 function safeTokenEqual(a: string, b: string): boolean {
   if (!a || !b || a.length !== b.length) return false;
@@ -90,14 +92,31 @@ function attachRoutes(
 
   // 0.25 Yuki -> Animate/Zohar authenticated inbound webhook + browser delivery poll.
   middlewares.use('/api/yuki-inbound', (req, res, next) => {
-    setCors(res);
+    const origin = req.headers.origin || '';
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
     if (req.method === 'GET') {
       const env = { ...process.env, ...getEnv() };
       const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
       const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+      const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
+      const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
+      const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
+      const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
+      if (sessionId && !isBrowserSession) yukiBrowserSessions.delete(sessionId);
       if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
-      if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
+      if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
+      if (!isBrowserSession && new URL(req.url || '/', 'http://localhost').searchParams.get('session') === '1') {
+        const id = randomBytes(32).toString('hex');
+        yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
+        res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=Lax; Path=/api/yuki-inbound; Max-Age=28800');
+        sendJson(res, 200, { ok: true, session: 'created', expiresIn: 28800 });
+        return;
+      }
       const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
       const since = Number(rawSince || 0);
       const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
