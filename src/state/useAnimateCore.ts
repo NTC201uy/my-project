@@ -395,6 +395,37 @@ export function useAnimateCore() {
     );
   }, []);
 
+  const lastInboundPollRef = useRef(0);
+  useEffect(() => {
+    let stopped = false;
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        if (!lastInboundPollRef.current) lastInboundPollRef.current = Date.now() - 10_000;
+        const url = resolveApiUrl('/api/yuki-inbound?since=' + lastInboundPollRef.current, settings.backendUrl);
+        const response = await fetch(url, { headers: { Accept: 'application/json' } });
+        if (!response.ok) return;
+        const data = (await response.json()) as { events?: Array<{ id: string; sender: string; message: string; timestamp: number }> };
+        for (const event of data.events ?? []) {
+          if (!event || typeof event.message !== 'string' || !event.id) continue;
+          lastInboundPollRef.current = Math.max(lastInboundPollRef.current, event.timestamp || Date.now());
+          const fromZohar = event.sender === 'Zohar';
+          pushMsg(fromZohar ? 'zohar' : 'yuki_mcp', event.message, {
+            speakerName: fromZohar ? 'Zohar' : event.sender || 'Yuki',
+            twoAi: true,
+            provider: 'Inbound webhook',
+          });
+          animateVoice(fromZohar ? 'zohar' : 'yuki_mcp', event.message);
+        }
+      } catch {
+        // Polling is best-effort while the preview/backend is unavailable.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2500);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [animateVoice, pushMsg, settings.backendUrl]);
+
   /** Runs Self-Evolution extraction & writes upgrade log for Antigravity! */
   const runEvolutionCycle = useCallback(async () => {
     try {
