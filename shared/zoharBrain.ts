@@ -16,9 +16,16 @@ function speakerLabel(turn: ConversationTurn): string {
 }
 
 function formatHistory(history: ConversationTurn[]): string {
-  const recent = history.slice(-30);
+  // Preserve a useful rolling dialogue window while bounding prompt size.
+  const recent = history.slice(-40);
   if (recent.length === 0) return '(no messages yet)';
-  return recent.map((t) => `${speakerLabel(t)}: ${t.content}`).join('\n');
+  const lines = recent.map((t) => `${speakerLabel(t)}: ${t.content.trim().slice(0, 2500)}`);
+  let formatted = lines.join('\n');
+  while (formatted.length > 18000 && lines.length > 4) {
+    lines.shift();
+    formatted = lines.join('\n');
+  }
+  return formatted;
 }
 
 function parseWorldAction(raw: string): { text: string; worldAction?: WorldAction } {
@@ -345,7 +352,7 @@ Return JSON:
   if (req.action === 'talk_to_yuki') {
     taskPrompt = `You are speaking directly to ${req.yukiName || 'Yuki'} (the external AI connected through her MCP connector) while the user watches.
 ${req.dialogueTopic ? `Topic: "${req.dialogueTopic}".` : 'React to what Yuki just said, share what you see on the live stream if frames are attached, and exchange concrete ideas on how to make BOTH of you smarter and better.'}
-Reply with ONLY Zohar's direct words to Yuki (1–2 sharp, engaging sentences).`;
+Reply with ONLY Zohar's direct words to Yuki. Give a complete, thoughtful response in 3–5 natural sentences when the topic needs it. Address the substance of what Yuki said, preserve conversational continuity, and do not cut off a thought mid-sentence. Ask at most one useful follow-up question. Avoid filler and do not repeat the conversation history.`;
   } else if (req.action === 'initiate') {
     taskPrompt =
       req.history.length === 0
@@ -372,8 +379,8 @@ Reply with ONLY Zohar's direct words to Yuki (1–2 sharp, engaging sentences).`
     ],
     config: {
       systemInstruction,
-      temperature: req.action === 'talk_to_yuki' ? 0.9 : 0.82,
-      maxOutputTokens: 280,
+      temperature: req.action === 'talk_to_yuki' ? 0.78 : 0.82,
+      maxOutputTokens: req.action === 'talk_to_yuki' ? 700 : 400,
     },
   });
 
