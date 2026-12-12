@@ -403,11 +403,16 @@ export function useAnimateCore() {
       if (stopped) return;
       try {
         const base = resolveApiUrl('/api/yuki-inbound', settings.backendUrl);
+        if (!oauthBundle?.accessToken || !yukiStatus.connected) return;
         if (!inboundSessionReadyRef.current) {
-          const sessionReady = await fetch(base + '?session=1', {
-            method: 'GET',
+          const sessionReady = await fetch(base + '/session', {
+            method: 'POST',
             credentials: 'include',
-            headers: { Accept: 'application/json' },
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              mcpUrl: oauthBundle.mcpUrl || settings.yukiMcpUrl,
+              accessToken: oauthBundle.accessToken,
+            }),
           });
           if (!sessionReady.ok) return;
           inboundSessionReadyRef.current = true;
@@ -438,7 +443,7 @@ export function useAnimateCore() {
     void poll();
     const timer = window.setInterval(() => void poll(), 2500);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [animateVoice, pushMsg, settings.backendUrl]);
+  }, [animateVoice, oauthBundle?.accessToken, oauthBundle?.mcpUrl, pushMsg, settings.backendUrl, settings.yukiMcpUrl, yukiStatus.connected]);
 
   /** Runs Self-Evolution extraction & writes upgrade log for Antigravity! */
   const runEvolutionCycle = useCallback(async () => {
