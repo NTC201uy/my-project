@@ -396,7 +396,6 @@ export function useAnimateCore() {
   }, []);
 
   const askYukiViaMcpRef = useRef<((prompt: string) => Promise<string | undefined>) | null>(null);
-  const lastInboundPollRef = useRef(0);
   const inboundSessionReadyRef = useRef(false);
   // Keep the entire inbound turn (poll → Zohar → Yuki MCP reply) single-flight.
   // A second poll must never start another AI turn while the previous one is active.
@@ -422,21 +421,25 @@ export function useAnimateCore() {
           if (!sessionReady.ok) return;
           inboundSessionReadyRef.current = true;
         }
-        const url = base + '?since=' + lastInboundPollRef.current;
-        const response = await fetch(url, {
+        const response = await fetch(base, {
           credentials: 'include',
           headers: { Accept: 'application/json' },
         });
         if (response.status === 401) { inboundSessionReadyRef.current = false; return; }
         if (!response.ok) return;
-        const data = (await response.json()) as { events?: Array<{ id: string; sender: string; message: string; timestamp: number }> };
+        const data = (await response.json()) as { events?: Array<{ id: string; sequence: number; sender: string; message: string; timestamp: number; conversationId?: string }> };
         for (const event of data.events ?? []) {
           if (!event || typeof event.message !== 'string' || !event.id) continue;
-          lastInboundPollRef.current = Math.max(lastInboundPollRef.current, event.timestamp || Date.now());
-          // The server's synthetic Zohar event is only a transport acknowledgement.
-          // Generate the real reply with the browser's configured Zohar model, then send it
-          // back through Yuki's authenticated MCP tool so the conversation is genuinely two-way.
-          if (event.sender === 'Zohar') continue;
+          // Legacy synthetic events are retired without creating another AI turn.
+          if (event.sender === 'Zohar') {
+            await fetch(base, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'ack', messageIds: [event.id] }),
+            });
+            continue;
+          }
           pushMsg('yuki_mcp', event.message, {
             speakerName: event.sender || 'Yuki',
             twoAi: true,
@@ -454,6 +457,7 @@ export function useAnimateCore() {
               yukiConnected: true,
               yukiName: event.sender || yukiRef.current.name,
               yukiMcpTools: yukiRef.current.tools.map((tool) => tool.name),
+              dialogueTopic: `Shared conversation ${event.conversationId || 'animate-main'} · inbound message ${event.id}`,
               localTime: new Date().toLocaleTimeString(),
             }, settingsRef.current);
             if (zRes.reply) {
@@ -466,9 +470,22 @@ export function useAnimateCore() {
                 throw new Error('Yuki MCP accepted no readable reply; delivery needs verification.');
               }
               console.info('[Animate Zohar → Yuki confirmed]', {
+                messageId: event.id,
+                conversationId: event.conversationId || 'animate-main',
                 zoharChars: zRes.reply.length,
                 yukiReplyChars: deliveredReply.length,
               });
+              const ack = await fetch(base, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'ack', messageIds: [event.id] }),
+              });
+              if (!ack.ok) {
+                throw new Error(`Round-trip completed but inbound acknowledgement failed (HTTP ${ack.status}); it will be retried.`);
+              }
+            } else {
+              throw new Error('Zohar returned no reply; inbound message remains pending for retry.');
             }
           } catch (err) {
             console.warn('[Animate Yuki ↔ Zohar reply]', err);
