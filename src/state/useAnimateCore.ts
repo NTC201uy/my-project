@@ -395,6 +395,7 @@ export function useAnimateCore() {
     );
   }, []);
 
+  const askYukiViaMcpRef = useRef<((prompt: string) => Promise<string | undefined>) | null>(null);
   const lastInboundPollRef = useRef(0);
   const inboundSessionReadyRef = useRef(false);
   useEffect(() => {
@@ -428,13 +429,40 @@ export function useAnimateCore() {
         for (const event of data.events ?? []) {
           if (!event || typeof event.message !== 'string' || !event.id) continue;
           lastInboundPollRef.current = Math.max(lastInboundPollRef.current, event.timestamp || Date.now());
-          const fromZohar = event.sender === 'Zohar';
-          pushMsg(fromZohar ? 'zohar' : 'yuki_mcp', event.message, {
-            speakerName: fromZohar ? 'Zohar' : event.sender || 'Yuki',
+          // The server's synthetic Zohar event is only a transport acknowledgement.
+          // Generate the real reply with the browser's configured Zohar model, then send it
+          // back through Yuki's authenticated MCP tool so the conversation is genuinely two-way.
+          if (event.sender === 'Zohar') continue;
+          pushMsg('yuki_mcp', event.message, {
+            speakerName: event.sender || 'Yuki',
             twoAi: true,
             provider: 'Inbound webhook',
           });
-          animateVoice(fromZohar ? 'zohar' : 'yuki_mcp', event.message);
+          animateVoice('yuki_mcp', event.message);
+          try {
+            const zRes = await callZohar({
+              action: 'talk_to_yuki',
+              history: [...messagesRef.current.slice(-20), {
+                role: 'yuki_mcp',
+                content: event.message,
+                speakerName: event.sender || yukiRef.current.name || 'Yuki',
+              }],
+              memory: memoryRef.current,
+              activeUpgrades: activeUpgradesList(),
+              yukiConnected: true,
+              yukiName: event.sender || yukiRef.current.name,
+              yukiMcpTools: yukiRef.current.tools.map((tool) => tool.name),
+              localTime: new Date().toLocaleTimeString(),
+            }, settingsRef.current);
+            if (zRes.reply) {
+              pushMsg('zohar', zRes.reply, { twoAi: true, provider: zRes.provider });
+              animateVoice('zohar', zRes.reply);
+              const sendReply = askYukiViaMcpRef.current;
+              if (sendReply) void sendReply(`[Zohar's reply in Animate]: ${zRes.reply}`).catch(() => undefined);
+            }
+          } catch (err) {
+            console.warn('[Animate Yuki ↔ Zohar reply]', err);
+          }
         }
       } catch {
         // Polling is best-effort while the preview/backend is unavailable.
@@ -541,6 +569,7 @@ export function useAnimateCore() {
     },
     [animateVoice, pushMsg],
   );
+  askYukiViaMcpRef.current = askYukiViaMcp;
 
   /** Reacts to a multi-frame temporal burst from the 8 FPS StreamingVLM ring buffer! */
   const reactToStreamBurst = useCallback(
