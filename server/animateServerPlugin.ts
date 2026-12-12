@@ -50,9 +50,11 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(JSON.stringify(payload));
 }
 
-type YukiInboundEvent = { id: string; type: 'message'; sender: string; message: string; timestamp: number; conversationId?: string };
+type YukiInboundEvent = { id: string; sequence: number; type: 'message'; sender: string; message: string; timestamp: number; conversationId: string };
 const yukiInboundEvents: YukiInboundEvent[] = [];
 const seenYukiInboundIds = new Set<string>();
+const acknowledgedYukiInboundIds = new Set<string>();
+let nextYukiInboundSequence = 1;
 const yukiBrowserSessions = new Map<string, number>();
 
 function safeTokenEqual(a: string, b: string): boolean {
@@ -110,9 +112,8 @@ function attachRoutes(
       if (sessionId && !isBrowserSession) yukiBrowserSessions.delete(sessionId);
       if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
       if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
-      const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
-      const since = Number(rawSince || 0);
-      const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
+      // Keep messages visible until the browser confirms the complete Zohar → Yuki round-trip.
+      const events = yukiInboundEvents.filter((event) => !acknowledgedYukiInboundIds.has(event.id)).slice(0, 40);
       sendJson(res, 200, { ok: true, events, serverTime: Date.now() });
       return;
     }
@@ -154,17 +155,32 @@ function attachRoutes(
         const env = { ...process.env, ...getEnv() };
         const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
         const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+        const body = (await readJsonBody(req)) as { action?: string; message?: string; text?: string; messageId?: string; sender?: string; conversationId?: string; messageIds?: string[] };
+        const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
+        const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
+        const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
+        const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
         if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
+        if (body.action === 'ack') {
+          if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid acknowledgement authorization.' }); return; }
+          const ids = Array.isArray(body.messageIds) ? body.messageIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 40) : [];
+          for (const id of ids) acknowledgedYukiInboundIds.add(id);
+          sendJson(res, 200, { ok: true, acknowledged: ids.length });
+          return;
+        }
         if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
-        const body = (await readJsonBody(req)) as { message?: string; text?: string; messageId?: string; sender?: string; conversationId?: string };
         const message = (typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : '').trim().slice(0, 12000);
         if (!message) { sendJson(res, 400, { error: 'A non-empty message or text field is required.' }); return; }
         const messageId = (typeof body.messageId === 'string' && body.messageId.trim()) || ('yuki-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9));
         if (seenYukiInboundIds.has(messageId)) { sendJson(res, 200, { ok: true, duplicate: true, messageId }); return; }
         seenYukiInboundIds.add(messageId);
-        if (seenYukiInboundIds.size > 500) seenYukiInboundIds.clear();
+        if (seenYukiInboundIds.size > 500) {
+          const oldest = seenYukiInboundIds.values().next().value;
+          if (oldest) seenYukiInboundIds.delete(oldest);
+        }
         const timestamp = Date.now();
-        yukiInboundEvents.push({ id: messageId, type: 'message', sender: (body.sender || 'Yuki').slice(0, 80), message, timestamp, conversationId: body.conversationId?.slice(0, 120) });
+        const conversationId = (body.conversationId || 'animate-main').slice(0, 120);
+        yukiInboundEvents.push({ id: messageId, sequence: nextYukiInboundSequence++, type: 'message', sender: (body.sender || 'Yuki').slice(0, 80), message, timestamp, conversationId });
         if (yukiInboundEvents.length > 200) yukiInboundEvents.splice(0, yukiInboundEvents.length - 200);
         console.info('[Animate Yuki inbound queued]', { messageId, chars: message.length, sender: body.sender || 'Yuki' });
         // The browser is the sole Zohar reply authority. Do not generate a competing server-side reply.
