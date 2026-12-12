@@ -161,7 +161,7 @@ export default function NewTechLab({
               />
             </div>
             <p className="text-slate-400">
-              Uses an unthrottled background Web Worker so Zohar &amp; Yuki stay awake when you switch tabs and can alert you via real OS notifications when something happens on your shared screen.
+              Runs idle checks while Animate remains open. When the app is visible, Zohar can proactively start a check-in (and bring Yuki in if connected); in a hidden tab it sends OS notifications. Browser shutdown can pause it.
             </p>
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] text-slate-400">OS Permission: {notifPerm}</span>
