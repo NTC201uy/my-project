@@ -156,7 +156,7 @@ function attachRoutes(
         const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
         if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
         if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
-        const body = (await readJsonBody(req)) as { message?: string; text?: string; messageId?: string; sender?: string; conversationId?: string; history?: ConversationTurn[]; memory?: string[] };
+        const body = (await readJsonBody(req)) as { message?: string; text?: string; messageId?: string; sender?: string; conversationId?: string };
         const message = (typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : '').trim().slice(0, 12000);
         if (!message) { sendJson(res, 400, { error: 'A non-empty message or text field is required.' }); return; }
         const messageId = (typeof body.messageId === 'string' && body.messageId.trim()) || ('yuki-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9));
@@ -166,14 +166,10 @@ function attachRoutes(
         const timestamp = Date.now();
         yukiInboundEvents.push({ id: messageId, type: 'message', sender: (body.sender || 'Yuki').slice(0, 80), message, timestamp, conversationId: body.conversationId?.slice(0, 120) });
         if (yukiInboundEvents.length > 200) yukiInboundEvents.splice(0, yukiInboundEvents.length - 200);
-        const history = Array.isArray(body.history) ? body.history.filter((turn) => turn && typeof turn.content === 'string').slice(-16) : [];
-        const result = await runZoharBrain({
-          action: 'chat', history: [...history, { role: 'user', content: message, speakerName: body.sender || 'Yuki', timestamp }],
-          memory: Array.isArray(body.memory) ? body.memory.filter((v): v is string => typeof v === 'string').slice(-12) : [],
-          activeUpgrades: [], yukiConnected: true, yukiName: body.sender || 'Yuki', localTime: new Date().toLocaleTimeString(),
-        }, { apiKey: env.GEMINI_API_KEY, model: env.GEMINI_MODEL });
-        if (result.reply) yukiInboundEvents.push({ id: messageId + '-reply', type: 'message', sender: 'Zohar', message: result.reply, timestamp: Date.now(), conversationId: body.conversationId?.slice(0, 120) });
-        sendJson(res, 200, { ok: true, accepted: true, delivered: true, messageId, reply: result.reply || '', provider: result.provider || result.mode });
+        console.info('[Animate Yuki inbound queued]', { messageId, chars: message.length, sender: body.sender || 'Yuki' });
+        // The browser is the sole Zohar reply authority. Do not generate a competing server-side reply.
+        sendJson(res, 202, { ok: true, accepted: true, delivered: true, messageId, receivedChars: message.length });
+
       } catch (err) {
         console.error('[Animate Yuki inbound]', err);
         sendJson(res, 500, { error: err instanceof Error ? err.message : 'Yuki inbound message failed.' });
