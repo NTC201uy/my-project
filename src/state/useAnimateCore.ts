@@ -398,10 +398,14 @@ export function useAnimateCore() {
   const askYukiViaMcpRef = useRef<((prompt: string) => Promise<string | undefined>) | null>(null);
   const lastInboundPollRef = useRef(0);
   const inboundSessionReadyRef = useRef(false);
+  // Keep the entire inbound turn (poll → Zohar → Yuki MCP reply) single-flight.
+  // A second poll must never start another AI turn while the previous one is active.
+  const inboundPollInFlightRef = useRef(false);
   useEffect(() => {
     let stopped = false;
     const poll = async () => {
-      if (stopped) return;
+      if (stopped || inboundPollInFlightRef.current) return;
+      inboundPollInFlightRef.current = true;
       try {
         const base = resolveApiUrl('/api/yuki-inbound', settings.backendUrl);
         if (!oauthBundle?.accessToken || !yukiStatus.connected) return;
@@ -472,6 +476,8 @@ export function useAnimateCore() {
         }
       } catch {
         // Polling is best-effort while the preview/backend is unavailable.
+      } finally {
+        inboundPollInFlightRef.current = false;
       }
     };
     void poll();
