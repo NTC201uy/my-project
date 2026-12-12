@@ -164,7 +164,11 @@ function attachRoutes(
         if (body.action === 'ack') {
           if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid acknowledgement authorization.' }); return; }
           const ids = Array.isArray(body.messageIds) ? body.messageIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 40) : [];
-          for (const id of ids) acknowledgedYukiInboundIds.add(id);
+          const acknowledged = new Set(ids);
+          for (let i = yukiInboundEvents.length - 1; i >= 0; i -= 1) {
+            if (acknowledged.has(yukiInboundEvents[i].id)) yukiInboundEvents.splice(i, 1);
+          }
+          for (const id of ids) acknowledgedYukiInboundIds.delete(id);
           sendJson(res, 200, { ok: true, acknowledged: ids.length });
           return;
         }
