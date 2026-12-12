@@ -37,7 +37,7 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function setCors(res: ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (!res.hasHeader('Access-Control-Allow-Origin')) res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version');
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
@@ -112,7 +112,7 @@ function attachRoutes(
       if (!isBrowserSession && new URL(req.url || '/', 'http://localhost').searchParams.get('session') === '1') {
         const id = randomBytes(32).toString('hex');
         yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
-        res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=Lax; Path=/api/yuki-inbound; Max-Age=28800');
+        res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=None; Path=/api/yuki-inbound; Max-Age=28800');
         sendJson(res, 200, { ok: true, session: 'created', expiresIn: 28800 });
         return;
       }
