@@ -456,7 +456,15 @@ export function useAnimateCore() {
               pushMsg('zohar', zRes.reply, { twoAi: true, provider: zRes.provider });
               animateVoice('zohar', zRes.reply);
               const sendReply = askYukiViaMcpRef.current;
-              if (sendReply) void sendReply(`[Zohar's reply in Animate]: ${zRes.reply}`).catch(() => undefined);
+              if (!sendReply) throw new Error('Yuki MCP sender is not ready; Zohar reply was not delivered.');
+              const deliveredReply = await sendReply(`[Zohar's reply in Animate]: ${zRes.reply}`);
+              if (typeof deliveredReply !== 'string' || !deliveredReply.trim()) {
+                throw new Error('Yuki MCP accepted no readable reply; delivery needs verification.');
+              }
+              console.info('[Animate Zohar → Yuki confirmed]', {
+                zoharChars: zRes.reply.length,
+                yukiReplyChars: deliveredReply.length,
+              });
             }
           } catch (err) {
             console.warn('[Animate Yuki ↔ Zohar reply]', err);
