@@ -442,11 +442,9 @@ export function useAnimateCore() {
           try {
             const zRes = await callZohar({
               action: 'talk_to_yuki',
-              history: [...messagesRef.current.slice(-20), {
-                role: 'yuki_mcp',
-                content: event.message,
-                speakerName: event.sender || yukiRef.current.name || 'Yuki',
-              }],
+              // pushMsg above already added this inbound event to messagesRef.
+              // Keep a wider rolling window without duplicating Yuki's latest turn.
+              history: messagesRef.current.slice(-40),
               memory: memoryRef.current,
               activeUpgrades: activeUpgradesList(),
               yukiConnected: true,
