@@ -119,7 +119,7 @@ function extractMcpText(result: Record<string, unknown>): string {
   for (const k of ['reply', 'response', 'message', 'text', 'output']) {
     if (typeof result[k] === 'string' && result[k].trim()) return result[k].trim();
   }
-  return JSON.stringify(result).slice(0, 360);
+  return JSON.stringify(result);
 }
 
 export class YukiMcpBridge {
@@ -360,8 +360,12 @@ export class YukiMcpBridge {
         args[imgKey] = `data:image/jpeg;base64,${opts.imageBase64}`;
       }
     }
+    const sentChars = messageWithContext.length;
+    console.info('[Yuki MCP send]', { tool: this.status.talkTool, sentChars });
     const raw = await this.callTool(this.status.talkTool, args);
-    return extractMcpText(raw);
+    const reply = extractMcpText(raw);
+    console.info('[Yuki MCP acknowledged]', { sentChars, replyChars: reply.length, hasStructuredContent: Array.isArray(raw.content) });
+    return reply;
   }
 
   private resetConnectionState(): void {
