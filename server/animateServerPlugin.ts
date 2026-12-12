@@ -102,7 +102,7 @@ function attachRoutes(
     if (req.method === 'GET') {
       const env = { ...process.env, ...getEnv() };
       const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
-      const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+      const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
       const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
       const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
       const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
