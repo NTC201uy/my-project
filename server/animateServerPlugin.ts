@@ -109,18 +109,43 @@ function attachRoutes(
       const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
       if (sessionId && !isBrowserSession) yukiBrowserSessions.delete(sessionId);
       if (!expected) { sendJson(res, 503, { error: 'Webhook authentication is not configured.' }); return; }
-      if (!isBrowserSession && new URL(req.url || '/', 'http://localhost').searchParams.get('session') === '1') {
-        const id = randomBytes(32).toString('hex');
-        yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
-        res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=None; Path=/api/yuki-inbound; Max-Age=28800');
-        sendJson(res, 200, { ok: true, session: 'created', expiresIn: 28800 });
-        return;
-      }
       if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
       const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
       const since = Number(rawSince || 0);
       const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
       sendJson(res, 200, { ok: true, events, serverTime: Date.now() });
+      return;
+    }
+    if (req.method === 'POST' && new URL(req.url || '/', 'http://localhost').pathname === '/session') {
+      void (async () => {
+        try {
+          const body = (await readJsonBody(req)) as { mcpUrl?: string; accessToken?: string };
+          const mcpUrl = (body.mcpUrl || 'https://mcp.animates.ai/mcp/yuki').trim();
+          const accessToken = (body.accessToken || '').trim();
+          if (!/^https:\/\/mcp\.animates\.ai\/mcp\/yuki\/?$/i.test(mcpUrl) || !accessToken) {
+            sendJson(res, 400, { error: 'A valid Yuki MCP URL and active OAuth access token are required.' });
+            return;
+          }
+          const verified = await fetch(mcpUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+              Authorization: 'Bearer ' + accessToken,
+              'MCP-Protocol-Version': '2025-06-18',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+          });
+          if (!verified.ok) { sendJson(res, 401, { error: 'Yuki MCP session could not be verified. Reconnect Yuki and retry.' }); return; }
+          const id = randomBytes(32).toString('hex');
+          yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
+          res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=None; Path=/api/yuki-inbound; Max-Age=28800');
+          sendJson(res, 200, { ok: true, session: 'verified', expiresIn: 28800 });
+        } catch (err) {
+          console.error('[Animate Yuki browser session]', err);
+          sendJson(res, 502, { error: 'Could not verify the Yuki MCP session.' });
+        }
+      })().catch(next);
       return;
     }
     if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST or GET /api/yuki-inbound.' }); return; }
