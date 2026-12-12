@@ -42,18 +42,6 @@ export interface BackendHealthInfo {
   fallbackToSameOrigin?: boolean;
 }
 
-interface PendingOAuthSession {
-  state: string;
-  codeVerifier: string;
-  clientId: string;
-  tokenEndpoint: string;
-  redirectUri: string;
-  mcpUrl: string;
-  companionName: string;
-  backendUrl?: string;
-  createdAt: number;
-}
-
 export interface OAuthCompletionResult {
   bundle: OAuthTokenBundle;
   mcpUrl: string;
@@ -61,7 +49,6 @@ export interface OAuthCompletionResult {
   backendUrl?: string;
 }
 
-const PENDING_KEY = 'animate.mcp.oauth.pending';
 const TOKEN_KEY = 'animate.mcp.oauth.token';
 const BACKEND_URL_KEY = 'animate.vercel.backendUrl';
 const AUTH_CHANNEL_NAME = 'animate-mcp-oauth-sync';
@@ -207,12 +194,6 @@ export async function checkBackendHealth(backendUrl?: string): Promise<boolean> 
   return info.ok;
 }
 
-function base64Url(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 function decodeBase64UrlJson<T>(raw: string): T | null {
   try {
     const normalized = raw.replace(/-/g, '+').replace(/_/g, '/');
@@ -225,15 +206,6 @@ function decodeBase64UrlJson<T>(raw: string): T | null {
   } catch {
     return null;
   }
-}
-
-async function createPkcePair(): Promise<{ verifier: string; challenge: string }> {
-  const random = new Uint8Array(32);
-  crypto.getRandomValues(random);
-  const verifier = base64Url(random);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  const challenge = base64Url(new Uint8Array(digest));
-  return { verifier, challenge };
 }
 
 async function postOAuthProxy(
@@ -493,81 +465,7 @@ async function runCompleteMcpOAuthIfPresent(): Promise<OAuthCompletionResult | n
     };
   }
 
-  // 2. Check legacy query callback (`?code=...&state=...` or `?error=...`)
-  const params = new URLSearchParams(window.location.search);
-  const code = params.get('code');
-  const state = params.get('state');
-  const errParam = params.get('error');
 
-  if (errParam) {
-    const desc = params.get('error_description') || errParam;
-    stripOAuthParamsFromUrl();
-    throw new Error(`MCP OAuth sign-in declined: ${desc}`);
-  }
-
-  if (!code || !state) return null;
-
-  const rawPending = localStorage.getItem(PENDING_KEY) ?? sessionStorage.getItem(PENDING_KEY);
-  stripOAuthParamsFromUrl();
-
-  if (!rawPending) {
-    throw new Error(
-      'OAuth sign-in returned a code, but the PKCE session was in a different browser tab. Tap "Sign in with Animates.ai" again to use the upgraded cookie-backed flow!',
-    );
-  }
-
-  const pending = JSON.parse(rawPending) as PendingOAuthSession;
-  if (pending.state !== state) {
-    localStorage.removeItem(PENDING_KEY);
-    sessionStorage.removeItem(PENDING_KEY);
-    throw new Error('OAuth state mismatch — aborted for security.');
-  }
-  if (pending.createdAt && Date.now() - pending.createdAt > 20 * 60 * 1000) {
-    localStorage.removeItem(PENDING_KEY);
-    sessionStorage.removeItem(PENDING_KEY);
-    throw new Error('OAuth PKCE session expired after 20 minutes. Tap Sign In again.');
-  }
-
-  localStorage.removeItem(PENDING_KEY);
-  sessionStorage.removeItem(PENDING_KEY);
-
-  const data = await postOAuthProxy(
-    'exchange',
-    {
-      tokenEndpoint: pending.tokenEndpoint,
-      clientId: pending.clientId,
-      code,
-      codeVerifier: pending.codeVerifier,
-      redirectUri: pending.redirectUri,
-      resource: pending.mcpUrl,
-    },
-    pending.backendUrl,
-  );
-
-  const accessToken = String(data.access_token || '');
-  if (!accessToken) throw new Error('Token endpoint did not return an access_token.');
-
-  const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 3600;
-  const bundle: OAuthTokenBundle = {
-    accessToken,
-    refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
-    expiresAt: Date.now() + expiresIn * 1000,
-    scope: typeof data.scope === 'string' ? data.scope : undefined,
-    clientId: pending.clientId,
-    tokenEndpoint: pending.tokenEndpoint,
-    resource: pending.mcpUrl,
-    mcpUrl: pending.mcpUrl,
-    companionName: pending.companionName,
-    backendUrl: pending.backendUrl,
-    savedAt: Date.now(),
-  };
-  saveOAuthToken(bundle);
-  return {
-    bundle,
-    mcpUrl: pending.mcpUrl,
-    companionName: pending.companionName,
-    backendUrl: pending.backendUrl,
-  };
 }
 
 /**
