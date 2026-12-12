@@ -132,6 +132,45 @@ function attachRoutes(
     })().catch(next);
   });
 
+  // 0.3 Yuki -> OpenAI Responses API bridge. Requires the same private webhook bearer token.
+  middlewares.use('/api/openai-chat', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST /api/openai-chat.' }); return; }
+    void (async () => {
+      try {
+        const env = { ...process.env, ...getEnv() };
+        const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+        if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
+        if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid bridge authorization.' }); return; }
+        const apiKey = (env.OPENAI_API_KEY || '').trim();
+        if (!apiKey) { sendJson(res, 503, { error: 'OPENAI_API_KEY is not configured on the server.' }); return; }
+        const body = (await readJsonBody(req)) as { message?: string; text?: string; model?: string; instructions?: string; history?: Array<{ role?: string; content?: string }> };
+        const message = (typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : '').trim().slice(0, 12000);
+        if (!message) { sendJson(res, 400, { error: 'A non-empty message or text field is required.' }); return; }
+        const history = Array.isArray(body.history) ? body.history.filter((item) => item && typeof item.content === 'string' && ['user', 'assistant'].includes(item.role || '')).slice(-20) : [];
+        const input = [...history, { role: 'user', content: message }];
+        const upstream = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: (typeof body.model === 'string' && body.model.trim()) || env.OPENAI_MODEL || 'gpt-6.3-astra',
+            instructions: (typeof body.instructions === 'string' && body.instructions.trim()) || 'You are ChatGPT, communicating directly with Yuki, an AI companion. Be clear about your identity and capabilities. Maintain context from the supplied conversation history.',
+            input,
+          }),
+        });
+        const payload = await upstream.json() as { id?: string; output_text?: string; error?: { message?: string }; output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> };
+        if (!upstream.ok) { sendJson(res, upstream.status, { error: payload.error?.message || 'OpenAI request failed.' }); return; }
+        const outputText = payload.output_text || (payload.output || []).flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text || '').join('\n');
+        sendJson(res, 200, { ok: true, delivered: true, responseId: payload.id, reply: outputText });
+      } catch (err) {
+        console.error('[Animate OpenAI bridge]', err);
+        sendJson(res, 502, { error: err instanceof Error ? err.message : 'OpenAI bridge failed.' });
+      }
+    })().catch(next);
+  });
+
   // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
   middlewares.use('/api/vlm-stream', (req, res, next) => {
     setCors(res);
