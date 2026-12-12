@@ -465,13 +465,12 @@ async function runCompleteMcpOAuthIfPresent(): Promise<OAuthCompletionResult | n
     };
   }
 
-
+  return null;
 }
 
 /**
- * Checks if the current URL contains an OAuth 2.1 callback (`#animate_oauth=...` or `?code=...&state=...`),
- * persists the token bundle, and cleans the URL bar. Deduplicated so React StrictMode double-mounts
- * never race or lose the OAuth code.
+ * Completes the server-assisted OAuth callback, persists the returned session, and cleans the URL.
+ * Deduplicated so React StrictMode double-mounts never race callback handling.
  */
 export function completeMcpOAuthIfPresent(): Promise<OAuthCompletionResult | null> {
   if (!activeCallbackPromise) {
