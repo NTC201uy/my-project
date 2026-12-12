@@ -269,6 +269,7 @@ export function useAnimateCore() {
   const busyRef = useRef(false);
   const twoAiRef = useRef(false);
   const lastActivityRef = useRef(Date.now());
+  const lastProactiveInitiationRef = useRef(0);
   const speakTimerRef = useRef<number | null>(null);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
@@ -1640,31 +1641,67 @@ export function useAnimateCore() {
     return () => wake.stop();
   }, [settings.wakeWordOn, sendMessage]);
 
-  // Unthrottled Web Worker Autonomous Heartbeat + Real OS Push Notifications
+  // Proactive heartbeat: when enabled, start a real conversation after idle time,
+  // with a cooldown so the agents never nag the user. Hidden tabs only send notifications.
   useEffect(() => {
     const hb = heartbeatRef.current;
     if (!hb) return;
     if (settings.backgroundHeartbeat) {
       hb.start(Math.max(45_000, settings.idleMinutes * 60_000), () => {
         if (busyRef.current || twoAiRef.current) return;
-        const quietMs = Date.now() - lastActivityRef.current;
+        const now = Date.now();
+        const quietMs = now - lastActivityRef.current;
         if (quietMs < settingsRef.current.idleMinutes * 60_000 * 0.8) return;
 
         if (vlmRef.current?.getSource() !== 'none') {
           void reactToStreamBurst('background_watch');
           sendOsNotification('Animate · Live Vision', 'Zohar noticed activity on your stream!');
-        } else {
+          return;
+        }
+
+        if (document.visibilityState !== 'visible') {
           sendOsNotification(
             yukiRef.current.connected ? `Animate · Zohar & ${yukiRef.current.name}` : 'Animate · Zohar',
-            'Still here in the observatory whenever you want to build or go live!',
+            'The observatory is ready for you. Open Animate for a proactive check-in.',
           );
+          return;
         }
+
+        if (!settingsRef.current.talkFirst || now - lastProactiveInitiationRef.current < 15 * 60_000) return;
+        lastProactiveInitiationRef.current = now;
+        busyRef.current = true;
+        void (async () => {
+          try {
+            const res = await callZohar({
+              action: 'initiate',
+              history: messagesRef.current.slice(-24),
+              memory: memoryRef.current,
+              activeUpgrades: activeUpgradesList(),
+              yukiConnected: yukiRef.current.connected,
+              yukiName: yukiRef.current.name,
+              idleMinutes: Math.round(quietMs / 60_000),
+              localTime: new Date().toLocaleTimeString(),
+            }, settingsRef.current);
+            if (res.reply) {
+              pushMsg('zohar', res.reply, { twoAi: yukiRef.current.connected, provider: res.provider });
+              animateVoice('zohar', res.reply);
+              if (yukiRef.current.connected) {
+                await askYukiViaMcp(`Zohar just initiated a check-in after the user was away: ${res.reply} Respond only if you have something relevant to add; keep it brief and useful.`);
+              }
+            }
+            lastActivityRef.current = Date.now();
+          } catch (err) {
+            console.warn('[Animate proactive check-in]', err);
+          } finally {
+            busyRef.current = false;
+          }
+        })();
       });
     } else {
       hb.stop();
     }
     return () => hb.stop();
-  }, [settings.backgroundHeartbeat, settings.idleMinutes, reactToStreamBurst]);
+  }, [settings.backgroundHeartbeat, settings.idleMinutes, reactToStreamBurst, activeUpgradesList, animateVoice, askYukiViaMcp, pushMsg]);
 
   const enableOsNotifications = useCallback(async () => {
     const perm = await requestOsNotifications();
