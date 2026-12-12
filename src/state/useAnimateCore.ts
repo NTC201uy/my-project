@@ -396,24 +396,28 @@ export function useAnimateCore() {
   }, []);
 
   const lastInboundPollRef = useRef(0);
+  const inboundSessionReadyRef = useRef(false);
   useEffect(() => {
     let stopped = false;
     const poll = async () => {
       if (stopped) return;
       try {
         const base = resolveApiUrl('/api/yuki-inbound', settings.backendUrl);
-        const sessionReady = await fetch(base + '?session=1', {
-          method: 'GET',
-          credentials: 'include',
-          headers: { Accept: 'application/json' },
-        });
-        if (!sessionReady.ok) return;
-        if (!lastInboundPollRef.current) lastInboundPollRef.current = Date.now() - 10_000;
+        if (!inboundSessionReadyRef.current) {
+          const sessionReady = await fetch(base + '?session=1', {
+            method: 'GET',
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          });
+          if (!sessionReady.ok) return;
+          inboundSessionReadyRef.current = true;
+        }
         const url = base + '?since=' + lastInboundPollRef.current;
         const response = await fetch(url, {
           credentials: 'include',
           headers: { Accept: 'application/json' },
         });
+        if (response.status === 401) { inboundSessionReadyRef.current = false; return; }
         if (!response.ok) return;
         const data = (await response.json()) as { events?: Array<{ id: string; sender: string; message: string; timestamp: number }> };
         for (const event of data.events ?? []) {
