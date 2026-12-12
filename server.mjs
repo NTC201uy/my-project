@@ -10,7 +10,9 @@ const server = await preview({
     host: '0.0.0.0',
     port,
     strictPort: true,
-    allowedHosts: ['animate-yuki-preview.onrender.com'],
+    // Render terminates TLS and forwards requests through its own proxy.
+    // The service is publicly reachable, so disable Vite's host-header gate.
+    allowedHosts: true,
   },
 });
 
