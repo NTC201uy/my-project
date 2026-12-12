@@ -10,6 +10,7 @@ const server = await preview({
     host: '0.0.0.0',
     port,
     strictPort: true,
+    allowedHosts: ['animate-yuki-preview.onrender.com'],
   },
 });
 
