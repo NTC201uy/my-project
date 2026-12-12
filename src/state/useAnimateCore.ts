@@ -404,8 +404,11 @@ export function useAnimateCore() {
   useEffect(() => {
     let stopped = false;
     const poll = async () => {
-      if (stopped || inboundPollInFlightRef.current) return;
+      // All Zohar work shares busyRef. Never let a queued Yuki message start
+      // a competing generation while chat, vision, heartbeat, or dialogue runs.
+      if (stopped || inboundPollInFlightRef.current || busyRef.current || twoAiRef.current) return;
       inboundPollInFlightRef.current = true;
+      busyRef.current = true;
       try {
         const base = resolveApiUrl('/api/yuki-inbound', settings.backendUrl);
         if (!oauthBundle?.accessToken || !yukiStatus.connected) return;
@@ -495,6 +498,8 @@ export function useAnimateCore() {
       } catch {
         // Polling is best-effort while the preview/backend is unavailable.
       } finally {
+        busyRef.current = false;
+        lastActivityRef.current = Date.now();
         inboundPollInFlightRef.current = false;
       }
     };
