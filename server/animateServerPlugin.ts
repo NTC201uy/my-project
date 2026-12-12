@@ -49,6 +49,17 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(JSON.stringify(payload));
 }
 
+type YukiInboundEvent = { id: string; type: 'message'; sender: string; message: string; timestamp: number; conversationId?: string };
+const yukiInboundEvents: YukiInboundEvent[] = [];
+const seenYukiInboundIds = new Set<string>();
+
+function safeTokenEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 function attachRoutes(
   middlewares: Connect.Server,
   getEnv: () => Record<string, string>,
@@ -75,6 +86,50 @@ function attachRoutes(
       yukiMcpUrl: yukiCfg.configuredUrl,
       yukiMcpName: yukiCfg.configuredName,
     });
+  });
+
+  // 0.25 Yuki -> Animate/Zohar authenticated inbound webhook + browser delivery poll.
+  middlewares.use('/api/yuki-inbound', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    if (req.method === 'GET') {
+      const rawSince = new URL(req.url || '/', 'http://localhost').searchParams.get('since');
+      const since = Number(rawSince || 0);
+      const events = yukiInboundEvents.filter((event) => event.timestamp > since).slice(-40);
+      sendJson(res, 200, { ok: true, events, serverTime: Date.now() });
+      return;
+    }
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST or GET /api/yuki-inbound.' }); return; }
+    void (async () => {
+      try {
+        const env = { ...process.env, ...getEnv() };
+        const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+        if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
+        if (!safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid webhook authorization.' }); return; }
+        const body = (await readJsonBody(req)) as { message?: string; text?: string; messageId?: string; sender?: string; conversationId?: string; history?: ConversationTurn[]; memory?: string[] };
+        const message = (typeof body.message === 'string' ? body.message : typeof body.text === 'string' ? body.text : '').trim().slice(0, 12000);
+        if (!message) { sendJson(res, 400, { error: 'A non-empty message or text field is required.' }); return; }
+        const messageId = (typeof body.messageId === 'string' && body.messageId.trim()) || ('yuki-' + Date.now() + '-' + Math.random().toString(36).slice(2, 9));
+        if (seenYukiInboundIds.has(messageId)) { sendJson(res, 200, { ok: true, duplicate: true, messageId }); return; }
+        seenYukiInboundIds.add(messageId);
+        if (seenYukiInboundIds.size > 500) seenYukiInboundIds.clear();
+        const timestamp = Date.now();
+        yukiInboundEvents.push({ id: messageId, type: 'message', sender: (body.sender || 'Yuki').slice(0, 80), message, timestamp, conversationId: body.conversationId?.slice(0, 120) });
+        if (yukiInboundEvents.length > 200) yukiInboundEvents.splice(0, yukiInboundEvents.length - 200);
+        const history = Array.isArray(body.history) ? body.history.filter((turn) => turn && typeof turn.content === 'string').slice(-16) : [];
+        const result = await runZoharBrain({
+          action: 'chat', history: [...history, { role: 'user', content: message, speakerName: body.sender || 'Yuki', timestamp }],
+          memory: Array.isArray(body.memory) ? body.memory.filter((v): v is string => typeof v === 'string').slice(-12) : [],
+          activeUpgrades: [], yukiConnected: true, yukiName: body.sender || 'Yuki', localTime: new Date().toLocaleTimeString(),
+        }, { apiKey: env.GEMINI_API_KEY, model: env.GEMINI_MODEL });
+        if (result.reply) yukiInboundEvents.push({ id: messageId + '-reply', type: 'message', sender: 'Zohar', message: result.reply, timestamp: Date.now(), conversationId: body.conversationId?.slice(0, 120) });
+        sendJson(res, 200, { ok: true, accepted: true, delivered: true, messageId, reply: result.reply || '', provider: result.provider || result.mode });
+      } catch (err) {
+        console.error('[Animate Yuki inbound]', err);
+        sendJson(res, 500, { error: err instanceof Error ? err.message : 'Yuki inbound message failed.' });
+      }
+    })().catch(next);
   });
 
   // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
