@@ -401,9 +401,19 @@ export function useAnimateCore() {
     const poll = async () => {
       if (stopped) return;
       try {
+        const base = resolveApiUrl('/api/yuki-inbound', settings.backendUrl);
+        const sessionReady = await fetch(base + '?session=1', {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
+        if (!sessionReady.ok) return;
         if (!lastInboundPollRef.current) lastInboundPollRef.current = Date.now() - 10_000;
-        const url = resolveApiUrl('/api/yuki-inbound?since=' + lastInboundPollRef.current, settings.backendUrl);
-        const response = await fetch(url, { headers: { Accept: 'application/json' } });
+        const url = base + '?since=' + lastInboundPollRef.current;
+        const response = await fetch(url, {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        });
         if (!response.ok) return;
         const data = (await response.json()) as { events?: Array<{ id: string; sender: string; message: string; timestamp: number }> };
         for (const event of data.events ?? []) {
