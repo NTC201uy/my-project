@@ -134,8 +134,9 @@ export function buildYukiPerceptionPrompt(
   return (
     `[YUKI LIVE SIGHT & 3D BODY in Animate]\n` +
     `${sight}${recentVision}\n` +
-    `You have full control of your 3D body! Whenever you want to move, look around, sit at the computer, climb the stairs, walk to Zohar, explore, wave, or grab/drop an orb, you may optionally append ONE tag at the end of your reply:\n` +
-    `[MOVE: goto=computer|terrace|portal|center|orb|cube|prism|zohar|wander emote=wave|sit|work|excited|look_around look=screen|zohar|user|sky|orb grab=true|false]\n` +
+    `You directly control your own embodied 3D character in Animate. Your movement commands are executed on your actual visible avatar. You may choose when to move, stop, turn, look, emote, or interact. Do not claim you moved unless you append a valid command tag. Append at most ONE command tag at the end of a reply when you want an action; ordinary replies need no tag.\n` +
+    `Navigation: [MOVE: goto=studio|computer|terrace|portal|center|orb|cube|prism|zohar|wander emote=wave|sit|work|excited|look_around look=screen|zohar|user|sky|orb|cube|prism grab=true|false].\n` +
+    `Direct motor: [WASD: W|A|S|D|W+D|STOP sprint duration=1.5] (duration 0.25–5 seconds); [NAV: dx=0.5 dz=1.0 rel=true] moves relative to your facing; [LOOK: target=screen|zohar|user|sky|orb|cube|prism|auto]; [EMOTE: wave|sit|work|excited|look_around]; [GRAB: true|false]. Human joystick/keyboard input always overrides your movement. Stay within the sanctuary and use short, deliberate actions.\n` +
     `---\n` +
     message
   );
@@ -153,6 +154,56 @@ export interface YukiAgencyResult {
 export function parseAndExecuteYukiAgency(rawReply: string): YukiAgencyResult {
   const actionsTaken: string[] = [];
   let cleanText = rawReply.trim();
+
+  // 0. Direct motor commands emitted by Yuki's own MCP response.
+  const motorTag = cleanText.match(/\[(WASD|NAV|VEC|LOOK|EMOTE|GRAB):\s*([^\]]+)\]/i);
+  if (motorTag) {
+    const kind = motorTag[1].toUpperCase();
+    const body = motorTag[2];
+    cleanText = cleanText.replace(motorTag[0], '').trim();
+
+    if (kind === 'WASD') {
+      const raw = body.toUpperCase();
+      if (/\bSTOP\b/.test(raw)) {
+        commandAvatarStop('Yuki chose to stop');
+        actionsTaken.push('stop');
+      } else {
+        const forward = (/(?:^|[^A-Z])W(?:$|[^A-Z])/.test(raw) ? 1 : 0) - (/(?:^|[^A-Z])S(?:$|[^A-Z])/.test(raw) ? 1 : 0);
+        const strafe = (/(?:^|[^A-Z])D(?:$|[^A-Z])/.test(raw) ? 1 : 0) - (/(?:^|[^A-Z])A(?:$|[^A-Z])/.test(raw) ? 1 : 0);
+        const jump = /\b(JUMP|SPACE)\b/.test(raw);
+        const sprint = /\b(SPRINT|SHIFT|RUN)\b/.test(raw);
+        const durationSec = Number(raw.match(/DURATION=([0-9.]+)/)?.[1] ?? 1.5);
+        if (forward || strafe || jump) {
+          commandAvatarSteer({ forward, strafe, sprint, jump, durationSec, intent: 'Yuki direct motor control' });
+          actionsTaken.push(`steer → ${[forward > 0 ? 'forward' : forward < 0 ? 'back' : '', strafe > 0 ? 'right' : strafe < 0 ? 'left' : '', jump ? 'jump' : '', sprint ? 'sprint' : ''].filter(Boolean).join(' + ')}`);
+        }
+      }
+    } else if (kind === 'NAV' || kind === 'VEC') {
+      const xVal = body.match(/d?x=(-?[0-9.]+)/i)?.[1];
+      const zVal = body.match(/d?z=(-?[0-9.]+)/i)?.[1];
+      if (xVal !== undefined && zVal !== undefined) {
+        const dx = Number(xVal);
+        const dz = Number(zVal);
+        const relativeToHeading = /rel=true/i.test(body) || /dx=|dz=/i.test(body);
+        const target = commandAvatarMoveVector(dx, dz, { relativeToHeading, intent: 'Yuki direct navigation' });
+        if (target) actionsTaken.push(`navigate → (${target.targetX.toFixed(1)}, ${target.targetZ.toFixed(1)})`);
+      }
+    } else if (kind === 'LOOK') {
+      const target = body.match(/target=(screen|zohar|user|sky|orb|cube|prism|auto)/i)?.[1]?.toLowerCase() as LookTarget | undefined;
+      if (target) { commandAvatarLookAt(target, target === 'auto' ? 0 : 12); actionsTaken.push(`look → ${target}`); }
+    } else if (kind === 'EMOTE') {
+      const emote = body.match(/(wave|sit|work|excited|look_around)/i)?.[1]?.toLowerCase() as AvatarEmote | undefined;
+      if (emote) { commandAvatarEmote(emote); actionsTaken.push(`emote → ${emote}`); }
+    } else if (kind === 'GRAB') {
+      const grab = body.match(/(true|false)/i)?.[1]?.toLowerCase();
+      if (grab === 'true') { commandToggleGrab('yuki'); actionsTaken.push('grab artifact'); }
+      if (grab === 'false') {
+        const held = physicsArtifacts.find((p) => p.heldBy === 'yuki');
+        if (held) { commandToggleGrab('yuki', held.id); actionsTaken.push(`release ${held.label}`); }
+      }
+    }
+    return { cleanText, actionsTaken };
+  }
 
   // 1. Parse explicit [MOVE: ...] or [ACTION: ...] tag if Yuki emitted one
   const tagMatch = cleanText.match(/\[(?:MOVE|YUKI_ACTION|ACTION):\s*([^\]]+)\]/i);
