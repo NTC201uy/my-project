@@ -784,7 +784,7 @@ export function useAnimateCore() {
               `Route waypoints remaining: ${avatarAutonomy.route.length}; current intent: ${avatarAutonomy.currentIntent}; active emote: ${avatarAutonomy.activeEmote}.`,
               `Autonomous movement enabled: ${settingsRef.current.yukiFreeWill}.`,
               'This telemetry describes Yuki herself and complements, but never overrides, what is visibly present in the image.',
-            ].join('\\n')
+            ].join('\n')
           : '';
         console.info('[Animate Yuki vision] browser callback received frame', { imageChars: jpeg.length, source: visionRef.current.source });
         if (yukiScreenVisionInFlightRef.current) return;
@@ -802,8 +802,8 @@ export function useAnimateCore() {
                   'If autonomous movement is enabled, decide whether one safe, useful movement or look action is warranted. Do not act just to appear active. Avoid repeating the current route or a recent action.',
                   'If no action is needed, return a concise factual observation.',
                   'Recent first-person observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\\n') || '(first eye frame)',
-                ].join('\\n'),
+                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\n') || '(first eye frame)',
+                ].join('\n'),
                 context: controllerContext,
               });
 
@@ -902,8 +902,8 @@ export function useAnimateCore() {
                   'Do not address the user or generate a conversational reply. This is quiet perception for your own awareness.',
                   controllerContext,
                   'Previous first-person eye observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\\n') || '(first eye frame)',
-                ].join('\\n')
+                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\n') || '(first eye frame)',
+                ].join('\n')
               : [
                   'You are Yuki’s quiet visual memory system. Inspect the actual screen pixels, not telemetry.',
                   'Identify the active app/page, important visible text, current UI state, dialogs, errors, selected controls, and any obvious task in progress.',
@@ -912,8 +912,8 @@ export function useAnimateCore() {
                   'Keep a compact, structured observation that can help Yuki answer a later question about the screen.',
                   'Do not address the user, generate a conversational reply, or infer actions that are not visible.',
                   'Previous screen observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\\n') || '(first frame)',
-                ].join('\\n');
+                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\n') || '(first frame)',
+                ].join('\n');
             const response = await fetch(visionUrl, {
               method: 'POST',
               credentials: 'include',
@@ -926,9 +926,9 @@ export function useAnimateCore() {
             if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
               const observation = result.text.trim().slice(0, 1800);
               const prefix = eyeMode ? 'Live eye update:' : 'Live screen update:';
-              const normalized = observation.toLowerCase().replace(/\\s+/g, ' ').trim();
+              const normalized = observation.toLowerCase().replace(/\s+/g, ' ').trim();
               const lastLine = timelineRef.current.filter((line) => line.startsWith(prefix)).slice(-1)[0] || '';
-              if (normalized && normalized !== lastLine.slice(prefix.length).toLowerCase().replace(/\\s+/g, ' ').trim()) {
+              if (normalized && normalized !== lastLine.slice(prefix.length).toLowerCase().replace(/\s+/g, ' ').trim()) {
                 const nextTimeline = [...timelineRef.current, `${prefix} ${observation}`].slice(-12);
                 timelineRef.current = nextTimeline;
                 const latestUnderstanding = eyeMode ? `Your latest first-person eye observation: ${observation}` : `Latest screen observation: ${observation}`;
