@@ -721,8 +721,9 @@ export function useAnimateCore() {
         yukiScreenVisionInFlightRef.current = true;
         void (async () => {
           try {
-            // Same-origin request ensures the Animate preview session cookie is sent.
-            const response = await fetch('/api/yuki-vision', {
+            // Use the same backend origin as the Yuki inbound session handshake so its HttpOnly cookie is sent.
+            const visionUrl = resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl);
+            const response = await fetch(visionUrl, {
               method: 'POST',
               credentials: 'include',
               headers: { 'Content-Type': 'application/json' },
