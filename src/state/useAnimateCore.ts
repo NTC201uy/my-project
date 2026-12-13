@@ -1114,7 +1114,13 @@ export function useAnimateCore() {
     });
 
     try {
-      await micRef.current?.start((pcm) => session.sendAudio(pcm));
+      astraPcmChunksRef.current = [];
+      await micRef.current?.start((pcm) => {
+        session.sendAudio(pcm);
+        astraPcmChunksRef.current.push(pcm);
+        // Retain a short sample for a later Astra perception test.
+        if (astraPcmChunksRef.current.length > 80) astraPcmChunksRef.current.shift();
+      });
       setMicOn(true);
     } catch {
       setMicOn(false);
