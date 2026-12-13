@@ -1241,7 +1241,10 @@ export class StreamingVlmEngine {
         visionCtx.drawImage(drawSource, 0, 0, visionW, visionH);
         const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.9);
         const visionBase64 = visionDataUrl.split(',')[1];
-        if (visionBase64) this.onVisionFrame(visionBase64);
+        if (visionBase64) {
+          console.info('[Animate screen capture] frame ready for Yuki', { source: this.source, width: visionW, height: visionH, imageChars: visionBase64.length });
+          this.onVisionFrame(visionBase64);
+        }
       }
     }
 
