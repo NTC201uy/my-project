@@ -85,6 +85,13 @@ export const avatarAutonomy = {
   } as AutonomousSteerInput,
   lastThinkMotorAt: 0,
   lastThinkAction: '',
+  // Read-only runtime feedback exported by the live avatar frame loop.
+  controllerConnected: false,
+  controllerSelected: false,
+  controllerPlayable: false,
+  controllerMoving: false,
+  controllerSpeed: 0,
+  controllerUpdatedAt: 0,
 };
 
 export interface PhysicsArtifact {
