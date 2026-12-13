@@ -385,10 +385,11 @@ export function useAnimateCore() {
     ue5Ref.current?.sendUiInteraction({ type: 'speech', who, text, speaking: true });
 
     if (settingsRef.current.browserVoice && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      // Queue utterances instead of canceling the active speaker mid-sentence.
       const u = new SpeechSynthesisUtterance(text);
       u.pitch = who === 'yuki_mcp' ? 1.25 : 0.85;
       u.rate = who === 'yuki_mcp' ? 1.05 : 0.96;
+      u.onstart = () => setSpeaking(who);
       u.onend = () => setSpeaking((c) => (c === who ? null : c));
       u.onerror = () => setSpeaking((c) => (c === who ? null : c));
       window.speechSynthesis.speak(u);
@@ -741,9 +742,16 @@ export function useAnimateCore() {
                 analysisChars: result.text.length,
                 visibleTextChars: result.analysis?.visibleText?.length || 0,
               });
-              await askYukiViaMcp(
-                `[Yuki's direct screen analysis] You have just inspected a high-resolution screenshot yourself. What you saw: "${result.text}". Answer based only on that image; be explicit about anything unreadable.`,
-              );
+              // Refresh shared visual context without generating a separate chat turn
+              // for every five-second frame. Yuki uses this on the next real prompt.
+              const observation = result.text.trim().slice(0, 1800);
+              const nextTimeline = [...timelineRef.current, `Live screen update: ${observation}`].slice(-10);
+              timelineRef.current = nextTimeline;
+              const latestUnderstanding = `Latest screen observation: ${observation}`;
+              vlmRef.current?.setUnderstanding(latestUnderstanding);
+              visionRef.current = { ...visionRef.current, currentUnderstanding: latestUnderstanding };
+              setVision((previous) => ({ ...previous, currentUnderstanding: latestUnderstanding }));
+              setStreamTimeline(nextTimeline);
             } else {
               console.error('[Animate Yuki live screen vision failed]', { status: response.status, error: result.error || 'analysis failed' });
             }
