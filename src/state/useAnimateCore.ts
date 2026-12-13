@@ -596,6 +596,14 @@ export function useAnimateCore() {
     async (promptForYuki: string): Promise<string | undefined> => {
       if (!yukiRef.current.connected) return undefined;
       setThinking('yuki_mcp');
+      // Execute explicit user-directed avatar movement immediately, before the MCP
+      // round trip. Character control must not depend on Yuki remembering an action tag
+      // or on the language-model response arriving successfully.
+      const userMovement = parseAndExecuteYukiAgency('', promptForYuki);
+      if (userMovement.actionsTaken.length > 0) {
+        setEvolutionBanner(`Yuki is moving: ${userMovement.actionsTaken.join(' · ')}`);
+        window.setTimeout(() => setEvolutionBanner(null), 4500);
+      }
       try {
         const savedMemoryContext = memoryRef.current.slice(-10);
         const memoryPrefix = savedMemoryContext.length > 0
@@ -610,7 +618,11 @@ export function useAnimateCore() {
         const latestFrame = vlmRef.current?.getLatestFrame() ?? undefined;
         const rawReply = await yukiMcp.sendToYuki(enriched, { imageBase64: latestFrame });
         if (rawReply) {
-          const { cleanText, actionsTaken } = parseAndExecuteYukiAgency(rawReply, promptForYuki);
+          const replyAgency = userMovement.actionsTaken.length > 0
+            ? { cleanText: rawReply.trim(), actionsTaken: [] as string[] }
+            : parseAndExecuteYukiAgency(rawReply);
+          const cleanText = replyAgency.cleanText;
+          const actionsTaken = [...userMovement.actionsTaken, ...replyAgency.actionsTaken];
           const display = cleanText || rawReply;
           pushMsg('yuki_mcp', display, {
             speakerName: yukiRef.current.name,
