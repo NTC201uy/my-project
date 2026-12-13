@@ -272,6 +272,8 @@ export function useAnimateCore() {
   const lastActivityRef = useRef(Date.now());
   const lastProactiveInitiationRef = useRef(0);
   const speakTimerRef = useRef<number | null>(null);
+  const speechQueueRef = useRef<Array<{ who: 'zohar' | 'yuki_mcp'; text: string }>>([]);
+  const speechQueueBusyRef = useRef(false);
   const yukiScreenVisionInFlightRef = useRef(false);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
@@ -380,25 +382,43 @@ export function useAnimateCore() {
   );
 
   const animateVoice = useCallback((who: 'zohar' | 'yuki_mcp', text: string) => {
-    if (speakTimerRef.current) window.clearTimeout(speakTimerRef.current);
-    setSpeaking(who);
-    ue5Ref.current?.sendUiInteraction({ type: 'speech', who, text, speaking: true });
-
     if (settingsRef.current.browserVoice && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      // Queue utterances instead of canceling the active speaker mid-sentence.
+      // Browser speech synthesis queues utterances; never cancel the active speaker.
       const u = new SpeechSynthesisUtterance(text);
       u.pitch = who === 'yuki_mcp' ? 1.25 : 0.85;
       u.rate = who === 'yuki_mcp' ? 1.05 : 0.96;
-      u.onstart = () => setSpeaking(who);
-      u.onend = () => setSpeaking((c) => (c === who ? null : c));
-      u.onerror = () => setSpeaking((c) => (c === who ? null : c));
+      u.onstart = () => {
+        setSpeaking(who);
+        ue5Ref.current?.sendUiInteraction({ type: 'speech', who, text, speaking: true });
+      };
+      u.onend = () => setSpeaking((current) => (current === who ? null : current));
+      u.onerror = () => setSpeaking((current) => (current === who ? null : current));
       window.speechSynthesis.speak(u);
       return;
     }
-    speakTimerRef.current = window.setTimeout(
-      () => setSpeaking((c) => (c === who ? null : c)),
-      Math.min(6000, 900 + text.length * 40),
-    );
+
+    // UE5 has no playback-complete acknowledgement, so serialize speech events
+    // using a conservative duration estimate instead of overwriting the active line.
+    speechQueueRef.current.push({ who, text });
+    if (speechQueueBusyRef.current) return;
+
+    const playNext = () => {
+      const next = speechQueueRef.current.shift();
+      if (!next) {
+        speechQueueBusyRef.current = false;
+        speakTimerRef.current = null;
+        setSpeaking(null);
+        return;
+      }
+      speechQueueBusyRef.current = true;
+      setSpeaking(next.who);
+      ue5Ref.current?.sendUiInteraction({ type: 'speech', who: next.who, text: next.text, speaking: true });
+      speakTimerRef.current = window.setTimeout(
+        playNext,
+        Math.min(15_000, 1_200 + next.text.length * 55),
+      );
+    };
+    playNext();
   }, []);
 
   const askYukiViaMcpRef = useRef<((prompt: string) => Promise<string | undefined>) | null>(null);
