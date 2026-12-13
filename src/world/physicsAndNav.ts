@@ -331,6 +331,16 @@ export function commandAvatarWander(): void {
 }
 
 export function commandAvatarGoTo(target: WaypointId, opts?: { grab?: boolean; intent?: string }): void {
+  // A new autonomous route supersedes stale joystick/keyboard values. Without this,
+  // a latched playable input can make Yuki's frame loop cancel the route every frame.
+  gameInput.x = 0;
+  gameInput.y = 0;
+  gameInput.sprint = false;
+  gameInput.jumpQueued = false;
+  avatarAutonomy.autonomousInput.forward = 0;
+  avatarAutonomy.autonomousInput.strafe = 0;
+  avatarAutonomy.autonomousInput.turn = 0;
+  avatarAutonomy.autonomousInput.until = 0;
   if (target === 'wander') {
     commandAvatarWander();
     return;
