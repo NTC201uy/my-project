@@ -278,6 +278,7 @@ export function useAnimateCore() {
   const lastYukiScreenObservationRef = useRef('');
   const lastAstraActionAtRef = useRef(0);
   const lastLegacyEyeVisionAtRef = useRef(0);
+  const astraVisionBackoffUntilRef = useRef(0);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
   const playerRef = useRef<LiveAudioPlayer | null>(null);
@@ -792,6 +793,7 @@ export function useAnimateCore() {
         void (async () => {
           try {
             if (eyeMode) {
+              if (Date.now() < astraVisionBackoffUntilRef.current) return;
               const astra = await sendAstraVisionFrame({
                 backendUrl: settingsRef.current.backendUrl,
                 imageBase64: jpeg,
@@ -808,6 +810,7 @@ export function useAnimateCore() {
               });
 
               if (astra) {
+                astraVisionBackoffUntilRef.current = 0;
                 const now = Date.now();
                 let executedAction = '';
                 const action = astra.actions[0];
@@ -941,7 +944,13 @@ export function useAnimateCore() {
               console.error('[Animate Yuki live vision failed]', { status: response.status, error: result.error || 'analysis failed' });
             }
           } catch (error) {
-            console.error('[Animate Yuki live vision failed]', error instanceof Error ? error.message : 'request failed');
+            const errorText = error instanceof Error ? error.message : 'request failed';
+            if (eyeMode && /429|rate limit/i.test(errorText)) {
+              astraVisionBackoffUntilRef.current = Date.now() + 60_000;
+            } else if (eyeMode) {
+              astraVisionBackoffUntilRef.current = Date.now() + 15_000;
+            }
+            console.error('[Animate Yuki live vision failed]', errorText);
           } finally {
             yukiScreenVisionInFlightRef.current = false;
           }
