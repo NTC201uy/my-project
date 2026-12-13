@@ -813,7 +813,7 @@ export function useAnimateCore() {
 
           const frames = vlmRef.current?.getTemporalBurst(4);
         const astraPcmBase64 = astraPcmChunksRef.current.length > 0
-          ? astraPcmChunksRef.current.join('')
+          ? btoa(astraPcmChunksRef.current.map((chunk) => atob(chunk)).join(''))
           : undefined;
           setThinking('zohar');
           const zRes = await callZohar(
