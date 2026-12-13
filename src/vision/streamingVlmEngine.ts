@@ -628,6 +628,10 @@ export class StreamingVlmEngine {
     this.source = source;
     this.ringBuffer = [];
     this.prevLuma = null;
+    this.actualFps = 0;
+    this.capturedCountWindow = 0;
+    this.lastFpsSampleAt = performance.now();
+    this.lastVisionFrameAt = 0;
     this.recentTimeline = [];
     this.rcsmTraces = [];
     this.currentThought = '';
@@ -670,6 +674,26 @@ export class StreamingVlmEngine {
     video.playsInline = true;
     video.autoplay = true;
     await video.play();
+    // Screen-share streams can resolve play() before Safari/Chromium exposes frame dimensions.
+    // Wait briefly for metadata, but keep a timeout so a stalled capture reports zero FPS instead of hanging.
+    if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeoutId);
+          video.removeEventListener('loadedmetadata', finish);
+          video.removeEventListener('loadeddata', finish);
+          video.removeEventListener('resize', finish);
+          resolve();
+        };
+        const timeoutId = window.setTimeout(finish, 3000);
+        video.addEventListener('loadedmetadata', finish);
+        video.addEventListener('loadeddata', finish);
+        video.addEventListener('resize', finish);
+      });
+    }
     this.videoEl = video;
 
     const [track] = stream.getVideoTracks();
@@ -1264,7 +1288,8 @@ export class StreamingVlmEngine {
     this.onTelemetry?.({
       source: this.source,
       targetFps: this.targetFps,
-      actualFps: this.source === 'none' ? 0 : this.actualFps || this.targetFps,
+      // Report measured frames only. Never substitute configured target FPS for missing captures.
+      actualFps: this.source === 'none' ? 0 : this.actualFps,
       bufferDepth: this.ringBuffer.length,
       motionScore: Math.min(1, motionScore * 4),
       eventType,
