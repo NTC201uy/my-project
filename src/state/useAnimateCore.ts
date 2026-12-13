@@ -272,6 +272,8 @@ export function useAnimateCore() {
   const lastActivityRef = useRef(Date.now());
   const lastProactiveInitiationRef = useRef(0);
   const speakTimerRef = useRef<number | null>(null);
+  const lastYukiScreenVisionAtRef = useRef(0);
+  const yukiScreenVisionInFlightRef = useRef(false);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
   const playerRef = useRef<LiveAudioPlayer | null>(null);
@@ -713,7 +715,50 @@ export function useAnimateCore() {
         visionRef.current = t;
         setVision(t);
       },
-      onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
+      onLiveFrame: (jpeg) => {
+        liveSessionRef.current?.sendVideoFrame(jpeg);
+
+        // Deliver captured screen frames to Yuki independently of ThinkStream/VLM inference.
+        // This keeps Yuki's own vision working even when the Streaming LVN backend is paused.
+        const now = Date.now();
+        if (
+          vlmRef.current?.getSource() !== 'screen' ||
+          !yukiRef.current.connected ||
+          yukiScreenVisionInFlightRef.current ||
+          now - lastYukiScreenVisionAtRef.current < 5_000
+        ) return;
+
+        lastYukiScreenVisionAtRef.current = now;
+        yukiScreenVisionInFlightRef.current = true;
+        void (async () => {
+          try {
+            const response = await fetch(resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl), {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageBase64: jpeg,
+                mimeType: 'image/jpeg',
+                prompt: 'Inspect this live screen-share frame directly. Describe the actual visible content and readable text. Do not rely on another AI or prior descriptions.',
+              }),
+              signal: AbortSignal.timeout(30_000),
+            });
+            const result = await response.json() as { ok?: boolean; text?: string; error?: string };
+            if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
+              console.info('[Animate Yuki live screen vision]', { analysisChars: result.text.length });
+              await askYukiViaMcp(
+                `[Your own live screen vision] You directly analyzed a newly captured screen frame. What you saw: "${result.text}". Respond naturally and only claim details supported by this image.`,
+              );
+            } else {
+              console.warn('[Animate Yuki live screen vision unavailable]', { status: response.status, error: result.error || 'analysis failed' });
+            }
+          } catch (error) {
+            console.warn('[Animate Yuki live screen vision unavailable]', error instanceof Error ? error.message : 'request failed');
+          } finally {
+            yukiScreenVisionInFlightRef.current = false;
+          }
+        })();
+      },
       getSpatialContext: () =>
         yukiRef.current.connected
           ? describeYukiSpatialSight(settingsRef.current.weather, visionRef.current)
