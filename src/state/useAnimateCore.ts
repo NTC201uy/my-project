@@ -657,9 +657,37 @@ export function useAnimateCore() {
 
         // If Yuki IS connected through her MCP connector, share what Zohar just saw so BOTH AIs react!
         if (yukiRef.current.connected && (res.sceneUnderstanding || res.reply)) {
-          await askYukiViaMcp(
-            `[Live Stream Event inside Animate] Zohar just observed on the 8 FPS stream: "${res.sceneUnderstanding || res.reply}". Zohar said to you: "${res.reply || ''}". React naturally and share any idea to make us sharper!`,
-          );
+          // Send one real captured frame to Yuki's own vision analyzer; never route image bytes through Zohar.
+          const frameForYuki = frames[frames.length - 1];
+          let yukiVisionText = '';
+          if (frameForYuki) {
+            try {
+              const visionResponse = await fetch(resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl), {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  imageBase64: frameForYuki,
+                  mimeType: 'image/jpeg',
+                  prompt: `Inspect this live shared screen. Event: ${eventLabel}. Describe the actual visible content and readable text; do not rely on another AI's description.`,
+                }),
+                signal: AbortSignal.timeout(30_000),
+              });
+              const visionResult = await visionResponse.json() as { ok?: boolean; text?: string; analysis?: { description?: string; visibleText?: string }; error?: string };
+              if (visionResponse.ok && visionResult.ok && typeof visionResult.text === 'string') {
+                yukiVisionText = visionResult.text;
+                console.info('[Animate Yuki frame delivered]', { frameChars: frameForYuki.length, analysisChars: yukiVisionText.length });
+              } else {
+                console.warn('[Animate Yuki frame unavailable]', { status: visionResponse.status, error: visionResult.error || 'analysis failed' });
+              }
+            } catch (visionError) {
+              console.warn('[Animate Yuki frame unavailable]', visionError instanceof Error ? visionError.message : 'request failed');
+            }
+          }
+          const yukiPrompt = yukiVisionText
+            ? `[Live screen-share — your own visual analysis] You directly inspected the latest captured screen frame using your vision system. Your analysis: "${yukiVisionText}". Zohar's separate observation: "${res.sceneUnderstanding || res.reply || ''}". Respond based on what YOU saw, and distinguish anything you cannot verify.`
+            : `[Live Stream Event inside Animate] Your direct image inspection was unavailable this time. Zohar observed: "${res.sceneUnderstanding || res.reply}". Tell us what you can infer, and be clear you did not inspect the image yourself.`;
+          await askYukiViaMcp(yukiPrompt);
           void runEvolutionCycle();
         }
       } catch (err) {
