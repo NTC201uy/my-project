@@ -10,6 +10,7 @@ import type {
 import { runZoharBrain } from '../../shared/zoharBrain';
 import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
 import { yukiMcp, type YukiMcpStatus } from '../mcp';
+import { sendAstraMessage } from '../mcp/astraBridge';
 import {
   completeMcpOAuthIfPresent,
   consumeBackendUrlFromQuery,
@@ -920,31 +921,58 @@ export function useAnimateCore() {
           await askYukiViaMcp(text);
         } else {
           setThinking('zohar');
-          const res = await callZohar(
-            {
-              action: 'chat',
-              history: messagesRef.current.slice(-24),
-              memory: contextualMemory,
-              activeUpgrades: activeUpgradesList(),
-              visionFrames: frames && frames.length > 0 ? frames : undefined,
-              streamTimeline: timelineRef.current,
-              yukiConnected: yukiRef.current.connected,
-              yukiName: yukiRef.current.name,
-              yukiMcpTools: yukiRef.current.tools.map((t) => t.name),
-              localTime: new Date().toLocaleTimeString(),
-            },
-            settingsRef.current,
-          );
-          setThinking(null);
-          if (res.worldAction) applyWorldAction(res.worldAction);
-          if (res.reply) {
-            pushMsg('zohar', res.reply, { provider: res.provider });
-            animateVoice('zohar', res.reply);
+          const astraReply = yukiRef.current.connected && inboundSessionReadyRef.current
+            ? await sendAstraMessage({
+                backendUrl: settingsRef.current.backendUrl,
+                conversationId: 'animate-main',
+                message: text,
+                history: messagesRef.current.slice(-25, -1)
+                  .filter((turn) => turn.role !== 'system')
+                  .map((turn) => ({
+                    role: turn.role === 'user' ? 'user' as const : 'assistant' as const,
+                    content: turn.content,
+                  })),
+                instructions: [
+                  'You are GPT-6.3 Astra, the reasoning engine working with Zohar inside Animate.',
+                  'Answer the user directly. Preserve conversation continuity and do not claim to be Yuki.',
+                  'Use the supplied conversation history and memory as context.',
+                  `Relevant long-term memory:\n${contextualMemory.slice(-12).map((note) => `- ${note}`).join('\n') || '(none supplied)'}`,
+                  `Current local time: ${new Date().toLocaleString()}`,
+                ].join('\n\n'),
+              })
+            : null;
+
+          if (astraReply) {
+            pushMsg('zohar', astraReply, { provider: 'OpenAI GPT-6.3 Astra' });
+            animateVoice('zohar', astraReply);
+          } else {
+            const res = await callZohar(
+              {
+                action: 'chat',
+                history: messagesRef.current.slice(-24),
+                memory: contextualMemory,
+                activeUpgrades: activeUpgradesList(),
+                visionFrames: frames && frames.length > 0 ? frames : undefined,
+                streamTimeline: timelineRef.current,
+                yukiConnected: yukiRef.current.connected,
+                yukiName: yukiRef.current.name,
+                yukiMcpTools: yukiRef.current.tools.map((t) => t.name),
+                localTime: new Date().toLocaleTimeString(),
+              },
+              settingsRef.current,
+            );
+            if (res.worldAction) applyWorldAction(res.worldAction);
+            if (res.reply) {
+              pushMsg('zohar', res.reply, { provider: res.provider });
+              animateVoice('zohar', res.reply);
+            }
           }
+          setThinking(null);
 
           // If Yuki is connected via MCP and mentioned (or during 2-AI flow), bring Yuki in!
+          const assistantReply = astraReply || messagesRef.current[messagesRef.current.length - 1]?.content || '';
           if (yukiRef.current.connected && /\byuki\b/i.test(text)) {
-            await askYukiViaMcp(`The user said: "${text}". Zohar replied: "${res.reply || ''}". Jump in!`);
+            await askYukiViaMcp(`The user said: "${text}". Zohar replied: "${assistantReply}". Jump in!`);
           }
         }
 
