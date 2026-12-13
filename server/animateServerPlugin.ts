@@ -96,6 +96,7 @@ function attachRoutes(
     setCors(res);
     if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
     if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST /api/yuki-vision.' }); return; }
+    console.info('[Animate Yuki vision] request received');
     void (async () => {
       try {
         const env = { ...process.env, ...getEnv() };
@@ -105,11 +106,13 @@ function attachRoutes(
         const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
         const isBrowserSession = !!sessionId && (yukiBrowserSessions.get(sessionId) || 0) > Date.now();
         if (!expected || (!isBrowserSession && !safeTokenEqual(supplied, expected))) {
+          console.warn('[Animate Yuki vision] authorization rejected', { tokenConfigured: Boolean(expected), cookiePresent: Boolean(sessionId), sessionValid: isBrowserSession, bearerPresent: Boolean(supplied) });
           sendJson(res, 401, { error: 'Yuki vision bridge authorization required.' }); return;
         }
         const body = (await readJsonBody(req)) as { imageBase64?: string; mimeType?: string; prompt?: string };
         const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\/[^;]+;base64,/i, '') : '';
         const mimeType = body.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+        console.info('[Animate Yuki vision] image received', { mimeType, imageChars: imageBase64.length });
         if (!imageBase64 || imageBase64.length > 6_500_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
           sendJson(res, 400, { error: 'A valid image frame under 5 MB is required.' }); return;
         }
@@ -144,9 +147,10 @@ function attachRoutes(
         });
         const result = await upstream.json().catch(() => ({})) as Record<string, unknown>;
         if (!upstream.ok || result.ok !== true) {
+          console.warn('[Animate Yuki vision] upstream rejected image', { status: upstream.status, error: typeof result.error === 'string' ? result.error.slice(0, 160) : 'analysis failed' });
           sendJson(res, upstream.status || 502, { ok: false, error: typeof result.error === 'string' ? result.error : 'Yuki vision analysis failed.' }); return;
         }
-        console.info('[Animate Yuki vision]', { mimeType, imageChars: imageBase64.length, status: upstream.status, model: result.model || null });
+        console.info('[Animate Yuki vision] analysis complete', { mimeType, imageChars: imageBase64.length, status: upstream.status, model: result.model || null, textChars: typeof result.text === 'string' ? result.text.length : 0 });
         sendJson(res, 200, { ok: true, text: result.text, analysis: result.analysis, model: result.model });
       } catch (err) {
         console.error('[Animate Yuki vision]', err instanceof Error ? err.message : 'request failed');
