@@ -139,7 +139,7 @@ function attachRoutes(
           if (!verified.ok) { sendJson(res, 401, { error: 'Yuki MCP session could not be verified. Reconnect Yuki and retry.' }); return; }
           const id = randomBytes(32).toString('hex');
           yukiBrowserSessions.set(id, Date.now() + 8 * 60 * 60 * 1000);
-          res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=None; Path=/api/yuki-inbound; Max-Age=28800');
+          res.setHeader('Set-Cookie', 'animate_yuki_session=' + id + '; HttpOnly; Secure; SameSite=None; Path=/api/; Max-Age=28800');
           sendJson(res, 200, { ok: true, session: 'verified', expiresIn: 28800 });
         } catch (err) {
           console.error('[Animate Yuki browser session]', err);
