@@ -163,6 +163,11 @@ export interface YukiAgencyResult {
 function executeExplicitUserAvatarInstruction(instruction: string): string[] {
   const text = (instruction || '').trim().toLowerCase();
   if (!text || /\b(don't|do not|never|stop|avoid|shouldn't|cannot|can't)\b/.test(text)) return [];
+  // Plain exploration requests must create a route even when Yuki omits an action tag.
+  if (/\b(?:walk|move|look)\s+around\b|\b(?:wander|explore)\b|\bgo\s+exploring\b/.test(text)) {
+    commandAvatarGoTo('wander', { intent: 'user-directed exploration' });
+    return ['user-directed exploration'];
+  }
   const targetMatch = text.match(/\b(?:walk|go|move|head|come|make your way)\s+(?:over\s+)?(?:to|toward|towards)\s+(?:the\s+)?(computer|workstation|desk|screen|terrace|stairs|balcony|portal|center|middle|orb|cube|prism|zohar)\b/)
     || text.match(/\b(?:sit|work)\s+(?:down\s+)?(?:at|by|in front of)\s+(?:the\s+)?(computer|workstation|desk|screen)\b/);
   if (targetMatch) {
