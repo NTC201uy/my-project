@@ -168,6 +168,21 @@ function executeExplicitUserAvatarInstruction(instruction: string): string[] {
     commandAvatarGoTo('wander', { intent: 'user-directed exploration' });
     return ['user-directed exploration'];
   }
+  const direction = text.match(/\b(?:walk|move|go|step)\s+(forward|ahead|backward|back|left|right)\b/);
+  if (direction) {
+    const way = direction[1];
+    commandAvatarSteer({
+      forward: way === 'forward' || way === 'ahead' ? 1 : way === 'backward' || way === 'back' ? -1 : 0,
+      strafe: way === 'left' ? -1 : way === 'right' ? 1 : 0,
+      durationSec: 1.5,
+      intent: 'user-directed movement',
+    });
+    return ['user-directed movement → ' + way];
+  }
+  if (/\bturn\s+left\b/.test(text) || /\bturn\s+right\b/.test(text)) {
+    commandAvatarSteer({ turn: /\bturn\s+left\b/.test(text) ? 1 : -1, durationSec: 0.8, intent: 'user-directed turn' });
+    return ['user-directed turn'];
+  }
   const targetMatch = text.match(/\b(?:walk|go|move|head|come|make your way)\s+(?:over\s+)?(?:to|toward|towards)\s+(?:the\s+)?(computer|workstation|desk|screen|terrace|stairs|balcony|portal|center|middle|orb|cube|prism|zohar)\b/)
     || text.match(/\b(?:sit|work)\s+(?:down\s+)?(?:at|by|in front of)\s+(?:the\s+)?(computer|workstation|desk|screen)\b/);
   if (targetMatch) {
