@@ -153,13 +153,41 @@ export interface YukiAgencyResult {
   actionsTaken: string[];
 }
 
+/** Apply an explicit human movement instruction even if Yuki omits an action tag. */
+function executeExplicitUserAvatarInstruction(instruction: string): string[] {
+  const text = (instruction || '').trim().toLowerCase();
+  if (!text || /\b(don't|do not|never|stop|avoid|shouldn't|cannot|can't)\b/.test(text)) return [];
+  const targetMatch = text.match(/\b(?:walk|go|move|head|come|make your way)\s+(?:over\s+)?(?:to|toward|towards)\s+(?:the\s+)?(computer|workstation|desk|screen|terrace|stairs|balcony|portal|center|middle|orb|cube|prism|zohar)\b/)
+    || text.match(/\b(?:sit|work)\s+(?:down\s+)?(?:at|by|in front of)\s+(?:the\s+)?(computer|workstation|desk|screen)\b/);
+  if (targetMatch) {
+    const rawTarget = targetMatch[1];
+    const target: WaypointId = /computer|workstation|desk|screen/.test(rawTarget) ? 'computer' : /terrace|stairs|balcony/.test(rawTarget) ? 'terrace' : rawTarget === 'portal' ? 'portal' : rawTarget === 'center' || rawTarget === 'middle' ? 'center' : rawTarget === 'orb' ? 'orb' : rawTarget === 'cube' ? 'cube' : rawTarget === 'prism' ? 'prism' : 'zohar';
+    commandAvatarGoTo(target, { intent: 'direct user movement instruction' });
+    const wantsSit = /\b(sit|take a seat|have a seat)\b/.test(text);
+    const wantsWork = /\b(work|start working|type)\b/.test(text);
+    if (wantsSit) avatarAutonomy.arriveEmote = 'sit';
+    else if (wantsWork) avatarAutonomy.arriveEmote = 'work';
+    return ['user-directed walk → ' + target + (wantsSit ? ' then sit' : wantsWork ? ' then work' : '')];
+  }
+  if (/^\s*(?:please\s+)?(?:sit down|take a seat|have a seat)\s*[.!]?\s*$/.test(text)) { commandAvatarEmote('sit'); return ['user-directed emote → sit']; }
+  if (/^\s*(?:please\s+)?(?:wave|wave hello)\s*[.!]?\s*$/.test(text)) { commandAvatarEmote('wave'); return ['user-directed emote → wave']; }
+  return [];
+}
+
 /**
  * Parses Yuki's reply for BOTH explicit [MOVE: ...] / [ACTION: ...] tags AND natural-language
  * movement cues, then immediately executes them on her 3D body!
  */
-export function parseAndExecuteYukiAgency(rawReply: string): YukiAgencyResult {
+export function parseAndExecuteYukiAgency(rawReply: string, userInstruction = ''): YukiAgencyResult {
   const actionsTaken: string[] = [];
   let cleanText = rawReply.trim();
+
+  // Explicit human movement requests outrank the model's optional action formatting.
+  const userActions = executeExplicitUserAvatarInstruction(userInstruction);
+  if (userActions.length > 0) {
+    cleanText = cleanText.replace(/\[(?:MOVE|YUKI_ACTION|ACTION|WASD|NAV|VEC|LOOK|EMOTE|GRAB):[^\]]+\]/gi, '').trim();
+    return { cleanText, actionsTaken: userActions };
+  }
 
   // 0. Direct motor commands emitted by Yuki's own MCP response.
   const motorTag = cleanText.match(/\[(WASD|NAV|VEC|LOOK|EMOTE|GRAB):\s*([^\]]+)\]/i);
@@ -261,9 +289,9 @@ export function parseAndExecuteYukiAgency(rawReply: string): YukiAgencyResult {
   const actionIntent =
     /\b(i(?:'ll| will| want to| would like to|d like to| am going to|m going to|m gonna)|let me|let's|please let me|i should|i think i'll|gonna|going to|walking|heading|moving|stepping|coming|climbing|exploring|wandering|roaming|checking out|taking a look)\b/i.test(lower);
   const actionVerb =
-    /\b(go|walk|move|head|step|climb|explore|wander|roam|visit|approach|sit|grab|pick up|look around|turn|face|wave|work)\b/i.test(lower);
+    /\b(go|going|walk|walking|move|moving|head|heading|step|stepping|climb|climbing|explore|exploring|wander|wandering|roam|roaming|visit|visiting|approach|approaching|sit|sitting|grab|grabbing|pick up|looking around|turn|turning|face|facing|wave|waving|work|working)\b/i.test(lower);
   const directAction =
-    /\b(walk over|head over|go over|go up|climb up|sit at|pick up|grab the|toss the|throw the|look around|wave|waving|sit down|take a seat|start working)\b/i.test(lower);
+    /\b(walk|walking|head|heading|go|going|move|moving)\s+(?:over\s+)?(?:to|toward|towards)\b|\b(go over|go up|climb up|sit at|pick up|grab the|toss the|throw the|look around|wave|waving|sit down|take a seat|start working)\b/i.test(lower);
 
   if ((actionIntent && actionVerb) || directAction) {
     if (/\b(computer|workstation|desk|monitor|screen)\b/i.test(lower)) {
