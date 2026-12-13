@@ -660,6 +660,10 @@ export class StreamingVlmEngine {
     this.source = source;
     this.ringBuffer = [];
     this.prevLuma = null;
+    this.actualFps = 0;
+    this.capturedCountWindow = 0;
+    this.lastFpsSampleAt = performance.now();
+    this.lastVisionFrameAt = 0;
     this.recentTimeline = [];
     this.rcsmTraces = [];
     this.currentThought = '';
