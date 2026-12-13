@@ -403,13 +403,13 @@ function attachRoutes(
           'Prefer navigate_yuki for a clear landmark, look_yuki for observation without movement, and steer_yuki only for brief corrections.',
           'Do not issue movement commands repeatedly when the current route already points to the same destination.',
           'Return a concise factual observation as text when no action is needed.',
-        ].join('\\n');
+        ].join('\n');
         const upstream = await fetch('https://api.openai.com/v1/responses', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
           body: JSON.stringify({
             model: (env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra').trim(),
-            instructions: instructions + (prompt ? '\\n\\n' + prompt : ''),
+            instructions: instructions + (prompt ? '\n\n' + prompt : ''),
             input: [{
               role: 'user',
               content: [
@@ -438,7 +438,7 @@ function attachRoutes(
           try { return { name: item.name, arguments: JSON.parse(item.arguments || '{}') as Record<string, unknown> }; }
           catch { return null; }
         }).filter((item): item is { name: string; arguments: Record<string, unknown> } => item !== null);
-        const text = payload.output_text || (payload.output || []).flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text || '').join('\\n');
+        const text = payload.output_text || (payload.output || []).flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text || '').join('\n');
         console.info('[Animate Astra vision] analysis complete', { model: env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra', imageChars: imageBase64.length, actionCount: actions.length, textChars: text.length });
         sendJson(res, 200, { ok: true, model: env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra', text, actions: actions.slice(0, 1), responseId: payload.id });
       } catch (err) {
