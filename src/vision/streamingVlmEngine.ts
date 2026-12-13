@@ -1295,8 +1295,13 @@ export class StreamingVlmEngine {
     else if (delta >= 0.018) eventType = 'steady_motion';
 
     // 6. Continuous Real-Time Streaming VLM Inference Loop (token-by-token!)
-    const interval = Math.max(1800, this.vlmConfig.streamIntervalMs);
-    const fastTrigger = (eventType === 'scene_cut' || eventType === 'motion_burst') && now - this.lastStreamInferAt >= 1400;
+    // Screen streams favor stable, change-driven inference over rapid repeated calls.
+    // The rolling frame buffer still preserves temporal context between these passes.
+    const interval = this.source === 'screen'
+      ? Math.max(6000, this.vlmConfig.streamIntervalMs)
+      : Math.max(1800, this.vlmConfig.streamIntervalMs);
+    const fastTrigger = (eventType === 'scene_cut' || eventType === 'motion_burst') &&
+      now - this.lastStreamInferAt >= (this.source === 'screen' ? 3500 : 1400);
     const periodicTrigger = now - this.lastStreamInferAt >= interval;
     if (
       !hasGpuVlm &&
