@@ -610,7 +610,7 @@ export function useAnimateCore() {
         const latestFrame = vlmRef.current?.getLatestFrame() ?? undefined;
         const rawReply = await yukiMcp.sendToYuki(enriched, { imageBase64: latestFrame });
         if (rawReply) {
-          const { cleanText, actionsTaken } = parseAndExecuteYukiAgency(rawReply);
+          const { cleanText, actionsTaken } = parseAndExecuteYukiAgency(rawReply, promptForYuki);
           const display = cleanText || rawReply;
           pushMsg('yuki_mcp', display, {
             speakerName: yukiRef.current.name,
