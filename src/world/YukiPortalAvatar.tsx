@@ -196,8 +196,10 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
       }
     }
 
+    // Explicitly issued movement commands must execute even when optional free-will is disabled.
+    // Free-will gates self-initiated exploration, not user-directed motor control.
     const autonomousSteerActive =
-      freeWill && !playerMoving && !selected && avatarAutonomy.autonomousInput.until > nowMs;
+      !playerMoving && !selected && avatarAutonomy.autonomousInput.until > nowMs;
 
     // Autonomous Free-Will Exploration & Curiosity Brain (runs organically when human & ThinkStream aren't steering!)
     const humanCooldownDone =
