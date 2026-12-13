@@ -275,6 +275,7 @@ export function useAnimateCore() {
   const speechQueueRef = useRef<Array<{ who: 'zohar' | 'yuki_mcp'; text: string }>>([]);
   const speechQueueBusyRef = useRef(false);
   const yukiScreenVisionInFlightRef = useRef(false);
+  const lastYukiScreenObservationRef = useRef('');
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
   const playerRef = useRef<LiveAudioPlayer | null>(null);
@@ -751,7 +752,16 @@ export function useAnimateCore() {
               body: JSON.stringify({
                 imageBase64: jpeg,
                 mimeType: 'image/jpeg',
-                prompt: 'Inspect this high-resolution live screen-share screenshot. Describe what is visibly on the screen and transcribe readable text accurately. If text is too small, say so; do not guess.',
+                prompt: [
+                  'You are Yuki’s quiet visual memory system. Inspect the actual screen pixels, not telemetry.',
+                  'Identify the active app/page, important visible text, current UI state, dialogs, errors, selected controls, and any obvious task in progress.',
+                  'Transcribe only text that is legible; label uncertain text instead of guessing.',
+                  'Compare this frame with the previous observations below. State what is new, what changed, and what remains unchanged.',
+                  'Keep a compact, structured observation that can help Yuki answer a later question about the screen.',
+                  'Do not address the user, generate a conversational reply, or infer actions that are not visible.',
+                  'Previous screen observations:',
+                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\\n') || '(first frame)',
+                ].join('\\n'),
               }),
               signal: AbortSignal.timeout(30_000),
             });
@@ -765,13 +775,17 @@ export function useAnimateCore() {
               // Refresh shared visual context without generating a separate chat turn
               // for every five-second frame. Yuki uses this on the next real prompt.
               const observation = result.text.trim().slice(0, 1800);
-              const nextTimeline = [...timelineRef.current, `Live screen update: ${observation}`].slice(-10);
-              timelineRef.current = nextTimeline;
-              const latestUnderstanding = `Latest screen observation: ${observation}`;
-              vlmRef.current?.setUnderstanding(latestUnderstanding);
-              visionRef.current = { ...visionRef.current, currentUnderstanding: latestUnderstanding };
-              setVision((previous) => ({ ...previous, currentUnderstanding: latestUnderstanding }));
-              setStreamTimeline(nextTimeline);
+              const normalized = observation.toLowerCase().replace(/\\s+/g, ' ').trim();
+              if (normalized && normalized !== lastYukiScreenObservationRef.current) {
+                lastYukiScreenObservationRef.current = normalized;
+                const nextTimeline = [...timelineRef.current, `Live screen update: ${observation}`].slice(-10);
+                timelineRef.current = nextTimeline;
+                const latestUnderstanding = `Latest screen observation: ${observation}`;
+                vlmRef.current?.setUnderstanding(latestUnderstanding);
+                visionRef.current = { ...visionRef.current, currentUnderstanding: latestUnderstanding };
+                setVision((previous) => ({ ...previous, currentUnderstanding: latestUnderstanding }));
+                setStreamTimeline(nextTimeline);
+              }
             } else {
               console.error('[Animate Yuki live screen vision failed]', { status: response.status, error: result.error || 'analysis failed' });
             }
@@ -835,6 +849,7 @@ export function useAnimateCore() {
         const now = Date.now();
         if (
           !meta.isSilent &&
+          meta.source !== 'screen' &&
           yukiRef.current.connected &&
           settingsRef.current.yukiSightLoop &&
           !busyRef.current &&
@@ -855,7 +870,9 @@ export function useAnimateCore() {
         }
       },
       onVisualEvent: (ev, frames) => {
-        if (twoAiRef.current) return;
+        // Screen-share changes update passive visual context; they must not interrupt
+        // an active voice conversation with unsolicited reactions.
+        if (twoAiRef.current || visionRef.current.source === 'screen') return;
         if (liveSessionRef.current?.isLive()) {
           liveSessionRef.current.injectContext(
             `[8 FPS Vision Detector: ${ev}] React vividly right now to what just changed on the live stream.`,
