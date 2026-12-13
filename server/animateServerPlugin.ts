@@ -171,7 +171,7 @@ function attachRoutes(
     if (req.method === 'GET') {
       const env = { ...process.env, ...getEnv() };
       const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
-      const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
       const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
       const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
       const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
@@ -350,7 +350,7 @@ function attachRoutes(
       try {
         const env = { ...process.env, ...getEnv() };
         const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
-        const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
         const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
         const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
         const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
@@ -361,7 +361,7 @@ function attachRoutes(
         const apiKey = (env.OPENAI_API_KEY || '').trim();
         if (!apiKey) { sendJson(res, 503, { error: 'Astra is not configured: add OPENAI_API_KEY to this preview service.' }); return; }
         const body = (await readJsonBody(req)) as { imageBase64?: string; prompt?: string; context?: string };
-        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\\/[^;]+;base64,/i, '') : '';
+        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\/[^;]+;base64,/i, '') : '';
         if (!imageBase64 || imageBase64.length > 2_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
           sendJson(res, 400, { error: 'A valid Yuki eye-camera JPEG frame under 1.5 MB is required.' }); return;
         }
