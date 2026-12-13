@@ -209,7 +209,7 @@ function attachRoutes(
         const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
         const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
         const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
-        const body = (await readJsonBody(req)) as { message?: string; text?: string; model?: string; instructions?: string; history?: Array<{ role?: string; content?: string }>; previousResponseId?: string; conversationId?: string; imageFrames?: string[]; audioDataUrl?: string; videoFileId?: string };
+        const body = (await readJsonBody(req)) as { message?: string; text?: string; model?: string; instructions?: string; history?: Array<{ role?: string; content?: string }>; previousResponseId?: string; conversationId?: string; imageFrames?: string[]; audioDataUrl?: string; audioPcmBase64?: string; videoFileId?: string };
         if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
         if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid bridge authorization.' }); return; }
         const apiKey = (env.OPENAI_API_KEY || '').trim();
@@ -229,6 +229,18 @@ function attachRoutes(
         }
         if (typeof body.audioDataUrl === 'string' && /^data:audio\/(?:wav|mpeg|mp4|webm|ogg);base64,/i.test(body.audioDataUrl) && body.audioDataUrl.length <= 20_000_000) {
           userContent.push({ type: 'input_audio', audio_url: body.audioDataUrl });
+        }
+        // MicStreamer emits mono signed 16-bit little-endian PCM at 16 kHz.
+        // Responses API requires the raw PCM format and sample rate explicitly.
+        if (typeof body.audioPcmBase64 === 'string' &&
+            body.audioPcmBase64.length > 20 &&
+            body.audioPcmBase64.length <= 18_000_000 &&
+            /^[A-Za-z0-9+/]+={0,2}$/.test(body.audioPcmBase64)) {
+          userContent.push({
+            type: 'input_audio',
+            audio_url: `data:audio/pcm;base64,${body.audioPcmBase64}`,
+            format: { type: 'audio/pcm', sample_rate: 16000 },
+          });
         }
         const videoFileId = typeof body.videoFileId === 'string' && /^file[a-zA-Z0-9_-]{1,63}$/.test(body.videoFileId)
           ? body.videoFileId
