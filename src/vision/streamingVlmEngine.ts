@@ -1277,7 +1277,7 @@ export class StreamingVlmEngine {
             heartbeat: delta < 0.018,
             imageChars: visionBase64.length,
           });
-          this.onVisionFrame(visionBase64);
+          this.onVisionFrame?.(visionBase64);
         }
       }
     }
