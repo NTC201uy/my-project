@@ -343,7 +343,7 @@ const SanctuaryStage = memo(function SanctuaryStage(props: SanctuaryStageProps) 
         freeWill={props.yukiFreeWill}
         playable={playMode && props.activeActor === 'yuki' && props.yukiConnected}
         selectable={moveMode && props.yukiConnected}
-        selected={moveMode && props.selectedId === 'yuki'}
+        selected={moveMode && props.selectedId === 'yuki' && dragging}
         onSelect={(obj) => {
           props.onSelectId('yuki');
           setSelectedObj(obj);
