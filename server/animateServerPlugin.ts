@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { GoogleGenAI, Modality } from '@google/genai';
@@ -89,6 +89,70 @@ function attachRoutes(
       yukiMcpUrl: yukiCfg.configuredUrl,
       yukiMcpName: yukiCfg.configuredName,
     });
+  });
+
+  // 0.1 Animate -> Yuki native vision bridge. Signing stays server-side; browser sends only a captured frame.
+  middlewares.use('/api/yuki-vision', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST /api/yuki-vision.' }); return; }
+    void (async () => {
+      try {
+        const env = { ...process.env, ...getEnv() };
+        const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+        const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
+        const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
+        const isBrowserSession = !!sessionId && (yukiBrowserSessions.get(sessionId) || 0) > Date.now();
+        if (!expected || (!isBrowserSession && !safeTokenEqual(supplied, expected))) {
+          sendJson(res, 401, { error: 'Yuki vision bridge authorization required.' }); return;
+        }
+        const body = (await readJsonBody(req)) as { imageBase64?: string; mimeType?: string; prompt?: string };
+        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\\/[^;]+;base64,/i, '') : '';
+        const mimeType = body.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+        if (!imageBase64 || imageBase64.length > 6_500_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
+          sendJson(res, 400, { error: 'A valid image frame under 5 MB is required.' }); return;
+        }
+        const signingSecret = (env.YUKI_BRIDGE_SIGNING_SECRET || env.BRIDGE_SIGNING_SECRET || '').trim();
+        if (!signingSecret) { sendJson(res, 503, { error: 'Yuki vision signing is not configured on Animate.' }); return; }
+        const yukiUrl = (env.YUKI_VISION_URL || 'https://yuki-1-736g.onrender.com/api/bridge/image').trim();
+        if (yukiUrl !== 'https://yuki-1-736g.onrender.com/api/bridge/image') {
+          sendJson(res, 400, { error: 'Yuki vision endpoint is not on the approved host.' }); return;
+        }
+        const payload = JSON.stringify({
+          from: 'grok-bot',
+          text: String(body.prompt || 'Describe what is visible on this shared screen. Focus on readable content and the current task.').slice(0, 400),
+          image: { base64: imageBase64, mimeType },
+          audio: 'none',
+        });
+        const id = 'animate-' + randomUUID();
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const key = signingSecret.startsWith('whsec_')
+          ? Buffer.from(signingSecret.slice(6), 'base64')
+          : Buffer.from(signingSecret, 'utf8');
+        const signature = createHmac('sha256', key).update(id + '.' + timestamp + '.').update(payload).digest('base64');
+        const upstream = await fetch(yukiUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'webhook-id': id,
+            'webhook-timestamp': timestamp,
+            'webhook-signature': 'v1,' + signature,
+          },
+          body: payload,
+          signal: AbortSignal.timeout(25_000),
+        });
+        const result = await upstream.json().catch(() => ({})) as Record<string, unknown>;
+        if (!upstream.ok || result.ok !== true) {
+          sendJson(res, upstream.status || 502, { ok: false, error: typeof result.error === 'string' ? result.error : 'Yuki vision analysis failed.' }); return;
+        }
+        console.info('[Animate Yuki vision]', { mimeType, imageChars: imageBase64.length, status: upstream.status, model: result.model || null });
+        sendJson(res, 200, { ok: true, text: result.text, analysis: result.analysis, model: result.model });
+      } catch (err) {
+        console.error('[Animate Yuki vision]', err instanceof Error ? err.message : 'request failed');
+        sendJson(res, 502, { ok: false, error: 'Could not reach Yuki vision. Retry the screen-share test.' });
+      }
+    })().catch(next);
   });
 
   // 0.25 Yuki -> Animate/Zohar authenticated inbound webhook + browser delivery poll.
