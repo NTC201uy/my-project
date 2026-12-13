@@ -1253,8 +1253,8 @@ export class StreamingVlmEngine {
       Boolean(this.onVisionFrame) &&
       (
         this.lastVisionFrameAt === 0 ||
-        (delta >= 0.018 && now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 1800 : 8000)) ||
-        now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 5000 : 20_000)
+        (delta >= 0.018 && now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 60_000 : 8000)) ||
+        now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 60_000 : 20_000)
       );
     if (visualAnalysisDue) {
       this.lastVisionFrameAt = now;
