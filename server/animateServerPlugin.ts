@@ -209,7 +209,7 @@ function attachRoutes(
         const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
         const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
         const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
-        const body = (await readJsonBody(req)) as { message?: string; text?: string; model?: string; instructions?: string; history?: Array<{ role?: string; content?: string }>; previousResponseId?: string; conversationId?: string };
+        const body = (await readJsonBody(req)) as { message?: string; text?: string; model?: string; instructions?: string; history?: Array<{ role?: string; content?: string }>; previousResponseId?: string; conversationId?: string; imageFrames?: string[]; audioDataUrl?: string; videoFileId?: string };
         if (!expected) { sendJson(res, 503, { error: 'YUKI_INBOUND_TOKEN is not configured on the server.' }); return; }
         if (!isBrowserSession && !safeTokenEqual(supplied, expected)) { sendJson(res, 401, { error: 'Invalid bridge authorization.' }); return; }
         const apiKey = (env.OPENAI_API_KEY || '').trim();
@@ -220,7 +220,23 @@ function attachRoutes(
         if (!message) { sendJson(res, 400, { error: 'A non-empty message or text field is required.' }); return; }
         const history = Array.isArray(body.history) ? body.history.filter((item) => item && typeof item.content === 'string' && ['user', 'assistant'].includes(item.role || '')).slice(-20) : [];
         const previousResponseId = typeof body.previousResponseId === 'string' ? body.previousResponseId.trim() : '';
-        const input = previousResponseId ? [{ role: 'user', content: message }] : [...history, { role: 'user', content: message }];
+        const userContent: Array<Record<string, unknown>> = [{ type: 'input_text', text: message }];
+        const imageFrames = Array.isArray(body.imageFrames)
+          ? body.imageFrames.filter((frame): frame is string => typeof frame === 'string' && frame.length > 20 && frame.length <= 8_000_000).slice(-4)
+          : [];
+        for (const frame of imageFrames) {
+          userContent.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${frame}`, detail: 'auto' });
+        }
+        if (typeof body.audioDataUrl === 'string' && /^data:audio\\/(?:wav|mpeg|mp4|webm|ogg);base64,/i.test(body.audioDataUrl) && body.audioDataUrl.length <= 20_000_000) {
+          userContent.push({ type: 'input_audio', audio_url: body.audioDataUrl });
+        }
+        const videoFileId = typeof body.videoFileId === 'string' && /^file[a-zA-Z0-9_-]{1,63}$/.test(body.videoFileId)
+          ? body.videoFileId
+          : '';
+        if (videoFileId) userContent.push({ type: 'input_video_reference', execution: 'server', file_id: videoFileId });
+        const currentUserMessage = { role: 'user', content: userContent };
+        const input = previousResponseId ? [currentUserMessage] : [...history, currentUserMessage];
+        const tools = videoFileId ? [{ type: 'video_read', execution: 'server' }] : [];
         const upstream = await fetch('https://api.openai.com/v1/responses', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
@@ -228,6 +244,7 @@ function attachRoutes(
             model,
             instructions: (typeof body.instructions === 'string' && body.instructions.trim()) || 'You are ChatGPT, communicating directly with Yuki, an AI companion. Be clear about your identity and capabilities. Maintain context from the supplied conversation history.',
             input,
+            ...(tools.length ? { tools } : {}),
             store: true,
             ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
           }),
