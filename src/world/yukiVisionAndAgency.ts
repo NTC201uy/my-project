@@ -305,6 +305,12 @@ export function parseAndExecuteYukiAgency(rawReply: string): YukiAgencyResult {
   } else if (/\b(wave|waving|hey there|hi there)\b/i.test(lower) && actionsTaken.length === 0) {
     commandAvatarEmote('wave', 3.8);
     actionsTaken.push('waving');
+  } else if (/\b(sit|take a seat|have a seat)\b/i.test(lower) && actionsTaken.length === 0) {
+    commandAvatarEmote('sit');
+    actionsTaken.push('sitting');
+  } else if (/\b(work|start working|type at the computer)\b/i.test(lower) && actionsTaken.length === 0) {
+    commandAvatarEmote('work');
+    actionsTaken.push('working');
   } else if (/\b(so excited|awesome|yay|woohoo|love this)\b/i.test(lower) && actionsTaken.length === 0) {
     commandAvatarEmote('excited', 3.8);
     actionsTaken.push('excited');
