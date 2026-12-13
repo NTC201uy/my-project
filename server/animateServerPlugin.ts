@@ -100,7 +100,7 @@ function attachRoutes(
       try {
         const env = { ...process.env, ...getEnv() };
         const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
-        const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
         const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
         const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
         const isBrowserSession = !!sessionId && (yukiBrowserSessions.get(sessionId) || 0) > Date.now();
@@ -108,7 +108,7 @@ function attachRoutes(
           sendJson(res, 401, { error: 'Yuki vision bridge authorization required.' }); return;
         }
         const body = (await readJsonBody(req)) as { imageBase64?: string; mimeType?: string; prompt?: string };
-        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\\/[^;]+;base64,/i, '') : '';
+        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\/[^;]+;base64,/i, '') : '';
         const mimeType = body.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
         if (!imageBase64 || imageBase64.length > 6_500_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
           sendJson(res, 400, { error: 'A valid image frame under 5 MB is required.' }); return;
