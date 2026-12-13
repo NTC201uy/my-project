@@ -48,7 +48,7 @@ import {
 } from '../vision/streamingVlmEngine';
 import type { GpuQualityMode } from '../world/GpuEngine';
 import type { WeatherTheme } from '../world/pbrAndSky';
-import { commandAvatarEmote, commandAvatarGoTo } from '../world/physicsAndNav';
+import { avatarAutonomy, commandAvatarEmote, commandAvatarGoTo, liveCoords } from '../world/physicsAndNav';
 import {
   buildYukiPerceptionPrompt,
   describeYukiSpatialSight,
@@ -596,9 +596,9 @@ export function useAnimateCore() {
     async (promptForYuki: string): Promise<string | undefined> => {
       if (!yukiRef.current.connected) return undefined;
       setThinking('yuki_mcp');
-      // Execute explicit user-directed avatar movement immediately, before the MCP
-      // round trip. Character control must not depend on Yuki remembering an action tag
-      // or on the language-model response arriving successfully.
+      // Capture the starting position, dispatch the movement immediately, then read back
+      // the live game-loop telemetry before asking Yuki to report what happened.
+      const movementStart = { x: liveCoords.yukiPos.x, y: liveCoords.yukiPos.y, z: liveCoords.yukiPos.z };
       const userMovement = parseAndExecuteYukiAgency('', promptForYuki);
       if (userMovement.actionsTaken.length > 0) {
         setEvolutionBanner(`Yuki is moving: ${userMovement.actionsTaken.join(' · ')}`);
@@ -609,7 +609,23 @@ export function useAnimateCore() {
         const memoryPrefix = savedMemoryContext.length > 0
           ? `[Animate long-term memory — relevant background for this conversation]\n${savedMemoryContext.map((note) => `- ${note}`).join('\n')}\n\n`
           : '';
-        const enriched = buildYukiPerceptionPrompt(`${memoryPrefix}${promptForYuki}`, {
+        if (userMovement.actionsTaken.length > 0) {
+          // Give the real-time avatar loop a short window to execute the route before
+          // sampling its state. This is observation, not an assumption of success.
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 2800));
+        }
+        const movementDelta = Math.hypot(
+          liveCoords.yukiPos.x - movementStart.x,
+          liveCoords.yukiPos.z - movementStart.z,
+        );
+        const runtimeFeedback = [
+          '[LIVE AVATAR ENGINE TELEMETRY — measured from the 3D frame loop]',
+          `Controller connected: ${avatarAutonomy.controllerConnected}. Playable: ${avatarAutonomy.controllerPlayable}. Selected/dragged: ${avatarAutonomy.controllerSelected}.`,
+          `Position now: x=${liveCoords.yukiPos.x.toFixed(2)}, y=${liveCoords.yukiPos.y.toFixed(2)}, z=${liveCoords.yukiPos.z.toFixed(2)}. Position at command: x=${movementStart.x.toFixed(2)}, y=${movementStart.y.toFixed(2)}, z=${movementStart.z.toFixed(2)}. Horizontal displacement since command: ${movementDelta.toFixed(2)}m.`,
+          `Route waypoints remaining: ${avatarAutonomy.route.length}. Controller moving: ${avatarAutonomy.controllerMoving}. Measured controller speed: ${avatarAutonomy.controllerSpeed.toFixed(2)}m/s. Current intent: ${avatarAutonomy.currentIntent}. Active emote: ${avatarAutonomy.activeEmote}.`,
+          'Use these measured values to distinguish command received, route active, movement observed, and arrival. Do not claim arrival solely because a command was sent. If displacement is near zero or the controller is disconnected/selected, report that plainly.',
+        ].join('\n');
+        const enriched = buildYukiPerceptionPrompt(`${memoryPrefix}${promptForYuki}\n\n${runtimeFeedback}`, {
           weather: settingsRef.current.weather,
           vision: visionRef.current,
           freeWillOn: settingsRef.current.yukiFreeWill,
