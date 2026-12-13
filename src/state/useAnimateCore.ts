@@ -812,9 +812,6 @@ export function useAnimateCore() {
           if (!twoAiRef.current) break;
 
           const frames = vlmRef.current?.getTemporalBurst(4);
-        const astraPcmBase64 = astraPcmChunksRef.current.length > 0
-          ? btoa(astraPcmChunksRef.current.map((chunk) => atob(chunk)).join(''))
-          : undefined;
           setThinking('zohar');
           const zRes = await callZohar(
             {
@@ -908,6 +905,9 @@ export function useAnimateCore() {
         }
 
         const frames = vlmRef.current?.getTemporalBurst(4);
+        const astraPcmBase64 = astraPcmChunksRef.current.length > 0
+          ? btoa(astraPcmChunksRef.current.map((chunk) => atob(chunk)).join(''))
+          : undefined;
         if (vlmRef.current && vlmRef.current.getSource() !== 'none' && settingsRef.current.thinkStreamMode) {
           vlmRef.current.sendThinkStreamQuery(text);
         }
