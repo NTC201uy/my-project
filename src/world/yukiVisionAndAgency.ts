@@ -140,7 +140,7 @@ export function buildYukiPerceptionPrompt(
   return (
     `[YUKI LIVE SIGHT & 3D BODY in Animate]\n` +
     `${sight}${recentVision}${screenGuidance}\n` +
-    `You directly control your own embodied 3D character in Animate. Your movement commands are executed on your actual visible avatar. You may choose when to move, stop, turn, look, emote, or interact. Do not claim you moved unless you append a valid command tag. Append at most ONE command tag at the end of a reply when you want an action; ordinary replies need no tag.\n` +
+    `You control your own visible 3D avatar in Animate. When you decide to act, you MUST append one exact action tag at the very end of your reply so Animate can execute it. Plain descriptions such as "I want to walk over" may be understood, but the tag is the reliable control channel. Example: "I'll go sit at the workstation. [MOVE: goto=computer emote=sit look=screen]". Example: "I'll wave. [EMOTE: wave]". Example: "I'll walk forward. [WASD: W duration=1.5]". Use only one tag per reply. Never say an action happened unless the tag is present.\n` +
     `Navigation: [MOVE: goto=studio|computer|terrace|portal|center|orb|cube|prism|zohar|wander emote=wave|sit|work|excited|look_around look=screen|zohar|user|sky|orb|cube|prism grab=true|false].\n` +
     `Direct motor: [WASD: W|A|S|D|W+D|STOP sprint duration=1.5] (duration 0.25–5 seconds); [NAV: dx=0.5 dz=1.0 rel=true] moves relative to your facing; [LOOK: target=screen|zohar|user|sky|orb|cube|prism|auto]; [EMOTE: wave|sit|work|excited|look_around]; [GRAB: true|false]. Human joystick/keyboard input always overrides your movement. Stay within the sanctuary and use short, deliberate actions.\n` +
     `---\n` +
@@ -255,12 +255,17 @@ export function parseAndExecuteYukiAgency(rawReply: string): YukiAgencyResult {
 
   // 2. Natural-language embodied intent fallback (works even if external MCP strips tags!)
   const lower = cleanText.toLowerCase();
-  const wantsMove =
-    /\b(i'll|i will|let me|going to|gonna|walking|heading|moving|stepping|coming|climbing|exploring|wandering|roaming|checking out|taking a look)\b/i.test(
-      lower,
-    );
+  // Accept ordinary first-person intent as well as explicit command tags. Yuki's
+  // model sometimes describes an action ("I'd like to go to the computer") without
+  // emitting the bracket syntax; the old parser silently ignored that wording.
+  const actionIntent =
+    /\b(i(?:'ll| will| want to| would like to|d like to| am going to|m going to|m gonna)|let me|let's|please let me|i should|i think i'll|gonna|going to|walking|heading|moving|stepping|coming|climbing|exploring|wandering|roaming|checking out|taking a look)\b/i.test(lower);
+  const actionVerb =
+    /\b(go|walk|move|head|step|climb|explore|wander|roam|visit|approach|sit|grab|pick up|look around|turn|face|wave|work)\b/i.test(lower);
+  const directAction =
+    /\b(walk over|head over|go over|go up|climb up|sit at|pick up|grab the|toss the|throw the|look around|wave|waving|sit down|take a seat|start working)\b/i.test(lower);
 
-  if (wantsMove || /\b(walk over|head over|go over|go up|climb up|sit at|pick up|grab the|toss the|throw the|look around)\b/i.test(lower)) {
+  if ((actionIntent && actionVerb) || directAction) {
     if (/\b(computer|workstation|desk|monitor|screen)\b/i.test(lower)) {
       commandAvatarGoTo('computer', { intent: 'watching the screen' });
       actionsTaken.push('walk → computer');
