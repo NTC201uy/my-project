@@ -1155,13 +1155,10 @@ export class StreamingVlmEngine {
       return;
     }
 
-    // Apply the device's 180° secondary orientation to screen-share frames.
-    // Safari may expose the captured iPad display upside down even though the
-    // underlying video dimensions look valid; keep all downstream paths aligned.
-    const orientationAngle = typeof window !== 'undefined'
-      ? (window.screen?.orientation?.angle ?? (window as Window & { orientation?: number }).orientation ?? 0)
-      : 0;
-    const rotateScreen180 = this.source === 'screen' && Math.abs(orientationAngle) === 180;
+    // The captured iPad screen-share track has been verified to arrive 180° inverted.
+    // Correct the captured pixels explicitly; do not rely on screen.orientation metadata,
+    // which describes the browser/device orientation rather than the display-capture frame.
+    const rotateScreen180 = this.source === 'screen';
     const drawOriented = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
       ctx.save();
       if (rotateScreen180) {
