@@ -1245,15 +1245,18 @@ export class StreamingVlmEngine {
     // High-resolution screen understanding is event-driven: send the first frame,
     // meaningful visual changes, and a slow heartbeat. This avoids repeatedly paying
     // for near-identical screenshots while retaining a fresh view if the screen is idle.
-    const screenVisionDue =
-      this.source === 'screen' &&
-      this.onVisionFrame &&
+    // Route both screen-share and Yuki-eye frames into dedicated image understanding.
+    // The previous screen-only condition silently prevented Yuki-eye frames from
+    // ever invoking onVisionFrame, even though they entered the rolling VLM buffer.
+    const visualAnalysisDue =
+      (this.source === 'screen' || this.source === 'yuki_eyes') &&
+      Boolean(this.onVisionFrame) &&
       (
         this.lastVisionFrameAt === 0 ||
-        (delta >= 0.018 && now - this.lastVisionFrameAt >= 8000) ||
-        now - this.lastVisionFrameAt >= 20_000
+        (delta >= 0.018 && now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 1800 : 8000)) ||
+        now - this.lastVisionFrameAt >= (this.source === 'yuki_eyes' ? 5000 : 20_000)
       );
-    if (screenVisionDue) {
+    if (visualAnalysisDue) {
       this.lastVisionFrameAt = now;
       const visionMaxW = Math.min(1600, Math.max(1, srcW));
       const visionScale = Math.min(1, visionMaxW / srcW);
@@ -1269,7 +1272,7 @@ export class StreamingVlmEngine {
         const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.84);
         const visionBase64 = visionDataUrl.split(',')[1];
         if (visionBase64) {
-          console.info('[Animate screen capture] meaningful frame queued for Yuki', {
+          console.info('[Animate visual capture] frame queued for Yuki', {
             source: this.source,
             width: visionW,
             height: visionH,
