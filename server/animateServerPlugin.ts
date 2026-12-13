@@ -227,7 +227,7 @@ function attachRoutes(
         for (const frame of imageFrames) {
           userContent.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${frame}`, detail: 'auto' });
         }
-        if (typeof body.audioDataUrl === 'string' && /^data:audio\\/(?:wav|mpeg|mp4|webm|ogg);base64,/i.test(body.audioDataUrl) && body.audioDataUrl.length <= 20_000_000) {
+        if (typeof body.audioDataUrl === 'string' && /^data:audio\/(?:wav|mpeg|mp4|webm|ogg);base64,/i.test(body.audioDataUrl) && body.audioDataUrl.length <= 20_000_000) {
           userContent.push({ type: 'input_audio', audio_url: body.audioDataUrl });
         }
         const videoFileId = typeof body.videoFileId === 'string' && /^file[a-zA-Z0-9_-]{1,63}$/.test(body.videoFileId)
