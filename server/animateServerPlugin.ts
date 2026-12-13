@@ -340,6 +340,114 @@ function attachRoutes(
     })().catch(next);
   });
 
+  // 0.4 POST /api/astra-vision — Astra first-person perception + bounded in-world avatar tools.
+  // The browser supplies Yuki's rendered eye-camera frame; the OpenAI key remains server-side.
+  middlewares.use('/api/astra-vision', (req, res, next) => {
+    setCors(res);
+    if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+    if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use POST /api/astra-vision.' }); return; }
+    void (async () => {
+      try {
+        const env = { ...process.env, ...getEnv() };
+        const expected = (env.YUKI_INBOUND_TOKEN || '').trim();
+        const supplied = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
+        const cookie = (req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith('animate_yuki_session='));
+        const sessionId = cookie?.slice('animate_yuki_session='.length) || '';
+        const sessionExpiry = yukiBrowserSessions.get(sessionId) || 0;
+        const isBrowserSession = !!sessionId && sessionExpiry > Date.now();
+        if (!isBrowserSession && (!expected || !safeTokenEqual(supplied, expected))) {
+          sendJson(res, 401, { error: 'A verified Yuki browser session is required for Astra vision.' }); return;
+        }
+        const apiKey = (env.OPENAI_API_KEY || '').trim();
+        if (!apiKey) { sendJson(res, 503, { error: 'Astra is not configured: add OPENAI_API_KEY to this preview service.' }); return; }
+        const body = (await readJsonBody(req)) as { imageBase64?: string; prompt?: string; context?: string };
+        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\\/[^;]+;base64,/i, '') : '';
+        if (!imageBase64 || imageBase64.length > 2_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
+          sendJson(res, 400, { error: 'A valid Yuki eye-camera JPEG frame under 1.5 MB is required.' }); return;
+        }
+        const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 4000) : '';
+        const context = typeof body.context === 'string' ? body.context.slice(0, 4000) : '';
+        const tools = [
+          {
+            type: 'function', name: 'navigate_yuki',
+            description: 'Move Yuki along the sanctuary navigation system to a named landmark. Use only when autonomous movement is enabled and the destination is clearly useful.',
+            strict: true,
+            parameters: { type: 'object', properties: { target: { type: 'string', enum: ['studio', 'computer', 'terrace', 'portal', 'center', 'orb', 'cube', 'prism', 'zohar', 'wander'] } }, required: ['target'], additionalProperties: false },
+          },
+          {
+            type: 'function', name: 'steer_yuki',
+            description: 'Apply a short, bounded movement impulse relative to Yuki facing. Use for small corrections only; prefer navigate_yuki for destinations.',
+            strict: true,
+            parameters: { type: 'object', properties: { forward: { type: 'number', minimum: -1, maximum: 1 }, strafe: { type: 'number', minimum: -1, maximum: 1 }, turn: { type: 'number', minimum: -1, maximum: 1 }, sprint: { type: 'boolean' }, durationSec: { type: 'number', minimum: 0.25, maximum: 2.5 } }, required: ['forward', 'strafe', 'turn', 'sprint', 'durationSec'], additionalProperties: false },
+          },
+          {
+            type: 'function', name: 'look_yuki',
+            description: 'Turn Yuki head/body attention toward a visible sanctuary landmark without moving her position.',
+            strict: true,
+            parameters: { type: 'object', properties: { target: { type: 'string', enum: ['auto', 'screen', 'zohar', 'user', 'sky', 'orb', 'cube', 'prism'] } }, required: ['target'], additionalProperties: false },
+          },
+          {
+            type: 'function', name: 'stop_yuki',
+            description: 'Stop Yuki movement immediately when she is about to collide, has reached a destination, or should remain still.',
+            strict: true,
+            parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+          },
+        ];
+        const instructions = [
+          'You are GPT-6.3 Astra, Yuki’s visual perception and in-world action planner.',
+          'You are viewing a real first-person frame rendered from Yuki’s own eye camera inside her 3D sanctuary.',
+          'Ground every visual claim in the image. Use telemetry only to orient yourself; it is not visual evidence.',
+          'Compare the scene with recent observations supplied in the prompt. Avoid repeating stale descriptions.',
+          'You may call at most one movement/look tool per frame. Only act when the scene gives a clear reason and autonomous movement is explicitly enabled in the supplied context.',
+          'Never claim an action succeeded. The app will execute your tool call and verify it using measured position and controller telemetry.',
+          'Prefer navigate_yuki for a clear landmark, look_yuki for observation without movement, and steer_yuki only for brief corrections.',
+          'Do not issue movement commands repeatedly when the current route already points to the same destination.',
+          'Return a concise factual observation as text when no action is needed.',
+        ].join('\\n');
+        const upstream = await fetch('https://api.openai.com/v1/responses', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: (env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra').trim(),
+            instructions: instructions + (prompt ? '\\n\\n' + prompt : ''),
+            input: [{
+              role: 'user',
+              content: [
+                { type: 'input_text', text: context || 'No additional telemetry.' },
+                { type: 'input_image', image_url: 'data:image/jpeg;base64,' + imageBase64, detail: 'high' },
+              ],
+            }],
+            tools,
+            tool_choice: 'auto',
+            parallel_tool_calls: false,
+            reasoning: { effort: 'low' },
+            max_output_tokens: 240,
+            store: false,
+          }),
+          signal: AbortSignal.timeout(25_000),
+        });
+        const payload = await upstream.json().catch(() => ({})) as {
+          id?: string; output_text?: string; error?: { message?: string };
+          output?: Array<{ type?: string; name?: string; arguments?: string; content?: Array<{ type?: string; text?: string }> }>;
+        };
+        if (!upstream.ok) {
+          console.warn('[Animate Astra vision] upstream rejected frame', { status: upstream.status, error: payload.error?.message || 'request failed' });
+          sendJson(res, upstream.status, { ok: false, error: payload.error?.message || 'Astra vision request failed.' }); return;
+        }
+        const actions = (payload.output || []).filter((item) => item.type === 'function_call' && typeof item.name === 'string').map((item) => {
+          try { return { name: item.name, arguments: JSON.parse(item.arguments || '{}') as Record<string, unknown> }; }
+          catch { return null; }
+        }).filter((item): item is { name: string; arguments: Record<string, unknown> } => item !== null);
+        const text = payload.output_text || (payload.output || []).flatMap((item) => item.content || []).filter((part) => part.type === 'output_text').map((part) => part.text || '').join('\\n');
+        console.info('[Animate Astra vision] analysis complete', { model: env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra', imageChars: imageBase64.length, actionCount: actions.length, textChars: text.length });
+        sendJson(res, 200, { ok: true, model: env.ASTRA_MODEL || env.OPENAI_MODEL || 'gpt-6.3-astra', text, actions: actions.slice(0, 1), responseId: payload.id });
+      } catch (err) {
+        console.error('[Animate Astra vision]', err instanceof Error ? err.message : 'request failed');
+        sendJson(res, 502, { ok: false, error: 'Astra vision request could not be completed.' });
+      }
+    })().catch(next);
+  });
+
   // 0.5 POST /api/vlm-stream — Real-time token-by-token SSE Streaming VLM (Gemini Stream + OpenAI-compat vLLM/StreamingVLM/OpenRouter/Groq/Ollama)
   middlewares.use('/api/vlm-stream', (req, res, next) => {
     setCors(res);
