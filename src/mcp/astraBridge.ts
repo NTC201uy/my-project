@@ -11,6 +11,9 @@ export interface AstraChatOptions {
   message: string;
   history: AstraTurn[];
   instructions: string;
+  imageFrames?: string[];
+  audioDataUrl?: string;
+  videoFileId?: string;
 }
 
 /**
@@ -36,6 +39,9 @@ export async function sendAstraMessage(options: AstraChatOptions): Promise<strin
       message: options.message,
       history: options.history.slice(-20),
       instructions: options.instructions,
+      imageFrames: options.imageFrames?.slice(-4),
+      audioDataUrl: options.audioDataUrl,
+      videoFileId: options.videoFileId,
       conversationId: options.conversationId,
       ...(previousId ? { previousResponseId: previousId } : {}),
     }),
