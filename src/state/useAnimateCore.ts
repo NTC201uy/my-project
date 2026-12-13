@@ -276,6 +276,8 @@ export function useAnimateCore() {
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
   const playerRef = useRef<LiveAudioPlayer | null>(null);
   const micRef = useRef<MicStreamer | null>(null);
+  // Keep a short, bounded PCM clip from the existing mic control for Astra audio tests.
+  const astraPcmChunksRef = useRef<string[]>([]);
   const liveSessionRef = useRef<ZoharLiveSession | null>(null);
   const ue5Ref = useRef<UE5PixelStreamClient | null>(null);
   const edgeTrackerRef = useRef<EdgePresenceTracker | null>(null);
@@ -810,6 +812,9 @@ export function useAnimateCore() {
           if (!twoAiRef.current) break;
 
           const frames = vlmRef.current?.getTemporalBurst(4);
+        const astraPcmBase64 = astraPcmChunksRef.current.length > 0
+          ? astraPcmChunksRef.current.join('')
+          : undefined;
           setThinking('zohar');
           const zRes = await callZohar(
             {
@@ -927,6 +932,7 @@ export function useAnimateCore() {
                 conversationId: 'animate-main',
                 message: text,
                 imageFrames: frames && frames.length > 0 ? frames.slice(-4) : undefined,
+                audioPcmBase64: astraPcmBase64,
                 history: messagesRef.current.slice(-25, -1)
                   .filter((turn) => turn.role !== 'system')
                   .map((turn) => ({
@@ -944,6 +950,7 @@ export function useAnimateCore() {
             : null;
 
           if (astraReply) {
+            astraPcmChunksRef.current = [];
             pushMsg('zohar', astraReply, { provider: 'OpenAI GPT-6.3 Astra' });
             animateVoice('zohar', astraReply);
           } else {
@@ -1130,7 +1137,13 @@ export function useAnimateCore() {
       liveSessionRef.current?.sendAudioEnd();
       setMicOn(false);
     } else {
-      await micRef.current?.start((pcm) => liveSessionRef.current?.sendAudio(pcm));
+      astraPcmChunksRef.current = [];
+      await micRef.current?.start((pcm) => {
+        liveSessionRef.current?.sendAudio(pcm);
+        astraPcmChunksRef.current.push(pcm);
+        // MicStreamer emits about 7.8 chunks/second; retain at most ~10 seconds.
+        if (astraPcmChunksRef.current.length > 80) astraPcmChunksRef.current.shift();
+      });
       setMicOn(true);
     }
   }, [micOn]);
