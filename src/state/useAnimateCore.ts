@@ -323,6 +323,12 @@ export function useAnimateCore() {
     yukiRef.current = yukiStatus;
   }, [yukiStatus]);
 
+  // Start Yuki's in-world first-person eye camera automatically when her MCP connection is ready.
+  // This renders the 3D sanctuary from her own viewpoint and requests no device screen/camera permission.
+  useEffect(() => {
+    setYukiEyesOn(yukiStatus.connected);
+  }, [yukiStatus.connected]);
+
   if (!vlmRef.current && typeof window !== 'undefined') vlmRef.current = new StreamingVlmEngine();
   if (!micRef.current && typeof window !== 'undefined') micRef.current = new MicStreamer();
   if (!playerRef.current && typeof window !== 'undefined') {
@@ -766,21 +772,35 @@ export function useAnimateCore() {
       },
       onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
       onVisionFrame: (jpeg) => {
-        console.info('[Animate Yuki vision] browser callback received frame', { imageChars: jpeg.length });
+        const eyeMode = visionRef.current.source === 'yuki_eyes';
+        const controllerContext = eyeMode
+          ? [
+              '[YUKI EYE-CAMERA BODY TELEMETRY]',
+              `Position: x=${liveCoords.yukiPos.x.toFixed(2)}, y=${liveCoords.yukiPos.y.toFixed(2)}, z=${liveCoords.yukiPos.z.toFixed(2)}.`,
+              `Facing yaw: ${(liveCoords.yukiYaw + liveCoords.yukiHeadYaw).toFixed(2)} rad; head pitch: ${liveCoords.yukiHeadPitch.toFixed(2)} rad.`,
+              `Controller connected: ${avatarAutonomy.controllerConnected}; playable: ${avatarAutonomy.controllerPlayable}; moving: ${avatarAutonomy.controllerMoving}; speed: ${avatarAutonomy.controllerSpeed.toFixed(2)} m/s.`,
+              `Route waypoints remaining: ${avatarAutonomy.route.length}; current intent: ${avatarAutonomy.currentIntent}; active emote: ${avatarAutonomy.activeEmote}.`,
+              'This telemetry describes Yuki herself and complements, but never overrides, what is visibly present in the image.',
+            ].join('\n')
+          : '';
+        console.info('[Animate Yuki vision] browser callback received frame', { imageChars: jpeg.length, source: visionRef.current.source });
         if (yukiScreenVisionInFlightRef.current) return;
         yukiScreenVisionInFlightRef.current = true;
         void (async () => {
           try {
-            // Use the same backend origin as the Yuki inbound session handshake so its HttpOnly cookie is sent.
             const visionUrl = resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl);
-            const response = await fetch(visionUrl, {
-              method: 'POST',
-              credentials: 'include',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                imageBase64: jpeg,
-                mimeType: 'image/jpeg',
-                prompt: [
+            const prompt = eyeMode
+              ? [
+                  'You are Yuki’s first-person visual perception system. This is a frame from YOUR OWN EYE CAMERA inside the 3D sanctuary, not the user’s screen.',
+                  'Describe the actual scene from your point of view: visible objects and characters, their relative directions and approximate distances, nearby landmarks, obstacles, paths, and meaningful environmental changes.',
+                  'Use the supplied body telemetry only to orient the image. Never claim to see an object that is not visible, and never treat coordinates as visual evidence.',
+                  'Compare with the previous eye observations. Report what changed and what stayed the same. Keep the observation compact and useful for Yuki’s next decision.',
+                  'Do not address the user or generate a conversational reply. This is quiet perception for your own awareness.',
+                  controllerContext,
+                  'Previous first-person eye observations:',
+                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\n') || '(first eye frame)',
+                ].join('\n')
+              : [
                   'You are Yuki’s quiet visual memory system. Inspect the actual screen pixels, not telemetry.',
                   'Identify the active app/page, important visible text, current UI state, dialogs, errors, selected controls, and any obvious task in progress.',
                   'Transcribe only text that is legible; label uncertain text instead of guessing.',
@@ -789,36 +809,35 @@ export function useAnimateCore() {
                   'Do not address the user, generate a conversational reply, or infer actions that are not visible.',
                   'Previous screen observations:',
                   timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\n') || '(first frame)',
-                ].join('\n'),
-              }),
+                ].join('\n');
+            const response = await fetch(visionUrl, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ imageBase64: jpeg, mimeType: 'image/jpeg', prompt }),
               signal: AbortSignal.timeout(30_000),
             });
             const result = await response.json() as { ok?: boolean; text?: string; analysis?: { description?: string; visibleText?: string }; error?: string };
-            console.info('[Animate Yuki vision] browser response', { status: response.status, ok: Boolean(result.ok), error: result.error || null, textChars: result.text?.length || 0 });
+            console.info('[Animate Yuki vision] browser response', { status: response.status, ok: Boolean(result.ok), error: result.error || null, textChars: result.text?.length || 0, source: eyeMode ? 'yuki_eyes' : 'screen' });
             if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
-              console.info('[Animate Yuki live screen vision]', {
-                analysisChars: result.text.length,
-                visibleTextChars: result.analysis?.visibleText?.length || 0,
-              });
-              // Refresh shared visual context without generating a separate chat turn
-              // for every five-second frame. Yuki uses this on the next real prompt.
               const observation = result.text.trim().slice(0, 1800);
-              const normalized = observation.toLowerCase().replace(/\\s+/g, ' ').trim();
-              if (normalized && normalized !== lastYukiScreenObservationRef.current) {
-                lastYukiScreenObservationRef.current = normalized;
-                const nextTimeline = [...timelineRef.current, `Live screen update: ${observation}`].slice(-10);
+              const prefix = eyeMode ? 'Live eye update:' : 'Live screen update:';
+              const normalized = observation.toLowerCase().replace(/\s+/g, ' ').trim();
+              const lastLine = timelineRef.current.filter((line) => line.startsWith(prefix)).slice(-1)[0] || '';
+              if (normalized && normalized !== lastLine.slice(prefix.length).toLowerCase().replace(/\s+/g, ' ').trim()) {
+                const nextTimeline = [...timelineRef.current, `${prefix} ${observation}`].slice(-12);
                 timelineRef.current = nextTimeline;
-                const latestUnderstanding = `Latest screen observation: ${observation}`;
+                const latestUnderstanding = eyeMode ? `Your latest first-person eye observation: ${observation}` : `Latest screen observation: ${observation}`;
                 vlmRef.current?.setUnderstanding(latestUnderstanding);
                 visionRef.current = { ...visionRef.current, currentUnderstanding: latestUnderstanding };
                 setVision((previous) => ({ ...previous, currentUnderstanding: latestUnderstanding }));
                 setStreamTimeline(nextTimeline);
               }
             } else {
-              console.error('[Animate Yuki live screen vision failed]', { status: response.status, error: result.error || 'analysis failed' });
+              console.error('[Animate Yuki live vision failed]', { status: response.status, error: result.error || 'analysis failed' });
             }
           } catch (error) {
-            console.error('[Animate Yuki live screen vision failed]', error instanceof Error ? error.message : 'request failed');
+            console.error('[Animate Yuki live vision failed]', error instanceof Error ? error.message : 'request failed');
           } finally {
             yukiScreenVisionInFlightRef.current = false;
           }
