@@ -926,6 +926,7 @@ export function useAnimateCore() {
                 backendUrl: settingsRef.current.backendUrl,
                 conversationId: 'animate-main',
                 message: text,
+                imageFrames: frames && frames.length > 0 ? frames.slice(-4) : undefined,
                 history: messagesRef.current.slice(-25, -1)
                   .filter((turn) => turn.role !== 'system')
                   .map((turn) => ({
