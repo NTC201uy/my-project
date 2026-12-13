@@ -133,13 +133,19 @@ export function buildYukiPerceptionPrompt(
   const screenObservations = (opts.streamTimeline ?? [])
     .filter((line) => line.startsWith('Live screen update:'))
     .slice(-3);
+  const eyeObservations = (opts.streamTimeline ?? [])
+    .filter((line) => line.startsWith('Live eye update:'))
+    .slice(-4);
+  const eyeGuidance = eyeObservations.length > 0
+    ? ` Your own first-person eye memory (chronological): ${eyeObservations.join(' -> ')}. Treat the newest observation as the latest visual evidence. Combine it with your live 3D position, facing direction, and controller telemetry. Look around by turning your own head/body and use successive observations to understand changes. Distinguish what you actually see from what telemetry only tells you. Do not require or ask the user to share their screen to see your own 3D environment.`
+    : '';
   const screenGuidance = screenObservations.length > 0
     ? ` Screen-share memory (chronological): ${screenObservations.join(' -> ')}. Treat the newest observation as current and older ones as history. You can identify apps, read legible text, explain visible controls, track UI changes, and diagnose visible errors. Never invent unreadable text or claim you clicked/typed/touched the user's device; this integration currently gives you visual understanding, not remote device input. Screen observation is passive: do not start a chat reply or interrupt speech just because the screen changed. Answer when the user addresses you or explicitly asks you to monitor/react.`
     : '';
 
   return (
     `[YUKI LIVE SIGHT & 3D BODY in Animate]\n` +
-    `${sight}${recentVision}${screenGuidance}\n` +
+    `${sight}${recentVision}${eyeGuidance}${screenGuidance}\n` +
     `You control your own visible 3D avatar in Animate. When you decide to act, you MUST append one exact action tag at the very end of your reply so Animate can execute it. Plain descriptions such as "I want to walk over" may be understood, but the tag is the reliable control channel. Example: "I'll go sit at the workstation. [MOVE: goto=computer emote=sit look=screen]". Example: "I'll wave. [EMOTE: wave]". Example: "I'll walk forward. [WASD: W duration=1.5]". Use only one tag per reply. Never say an action happened unless the tag is present.\n` +
     `Navigation: [MOVE: goto=studio|computer|terrace|portal|center|orb|cube|prism|zohar|wander emote=wave|sit|work|excited|look_around look=screen|zohar|user|sky|orb|cube|prism grab=true|false].\n` +
     `Direct motor: [WASD: W|A|S|D|W+D|STOP sprint duration=1.5] (duration 0.25–5 seconds); [NAV: dx=0.5 dz=1.0 rel=true] moves relative to your facing; [LOOK: target=screen|zohar|user|sky|orb|cube|prism|auto]; [EMOTE: wave|sit|work|excited|look_around]; [GRAB: true|false]. Human joystick/keyboard input always overrides your movement. Stay within the sanctuary and use short, deliberate actions.\n` +
