@@ -130,10 +130,16 @@ export function buildYukiPerceptionPrompt(
     opts.streamTimeline && opts.streamTimeline.length > 0
       ? ` Recent visual moments: ${opts.streamTimeline.slice(-2).join(' -> ')}.`
       : '';
+  const screenObservations = (opts.streamTimeline ?? [])
+    .filter((line) => line.startsWith('Live screen update:'))
+    .slice(-3);
+  const screenGuidance = screenObservations.length > 0
+    ? ` Screen-share memory (chronological): ${screenObservations.join(' -> ')}. Treat the newest observation as current and older ones as history. You can identify apps, read legible text, explain visible controls, track UI changes, and diagnose visible errors. Never invent unreadable text or claim you clicked/typed/touched the user's device; this integration currently gives you visual understanding, not remote device input. Screen observation is passive: do not start a chat reply or interrupt speech just because the screen changed. Answer when the user addresses you or explicitly asks you to monitor/react.`
+    : '';
 
   return (
     `[YUKI LIVE SIGHT & 3D BODY in Animate]\n` +
-    `${sight}${recentVision}\n` +
+    `${sight}${recentVision}${screenGuidance}\n` +
     `You directly control your own embodied 3D character in Animate. Your movement commands are executed on your actual visible avatar. You may choose when to move, stop, turn, look, emote, or interact. Do not claim you moved unless you append a valid command tag. Append at most ONE command tag at the end of a reply when you want an action; ordinary replies need no tag.\n` +
     `Navigation: [MOVE: goto=studio|computer|terrace|portal|center|orb|cube|prism|zohar|wander emote=wave|sit|work|excited|look_around look=screen|zohar|user|sky|orb|cube|prism grab=true|false].\n` +
     `Direct motor: [WASD: W|A|S|D|W+D|STOP sprint duration=1.5] (duration 0.25–5 seconds); [NAV: dx=0.5 dz=1.0 rel=true] moves relative to your facing; [LOOK: target=screen|zohar|user|sky|orb|cube|prism|auto]; [EMOTE: wave|sit|work|excited|look_around]; [GRAB: true|false]. Human joystick/keyboard input always overrides your movement. Stay within the sanctuary and use short, deliberate actions.\n` +
