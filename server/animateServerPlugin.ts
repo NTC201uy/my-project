@@ -110,7 +110,7 @@ function attachRoutes(
           sendJson(res, 401, { error: 'Yuki vision bridge authorization required.' }); return;
         }
         const body = (await readJsonBody(req)) as { imageBase64?: string; mimeType?: string; prompt?: string };
-        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\/[^;]+;base64,/i, '') : '';
+        const imageBase64 = typeof body.imageBase64 === 'string' ? (body.imageBase64.includes(',') ? body.imageBase64.slice(body.imageBase64.indexOf(',') + 1) : body.imageBase64) : '';
         const mimeType = body.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
         console.info('[Animate Yuki vision] image received', { mimeType, imageChars: imageBase64.length });
         if (!imageBase64 || imageBase64.length > 6_500_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
@@ -361,7 +361,7 @@ function attachRoutes(
         const apiKey = (env.OPENAI_API_KEY || '').trim();
         if (!apiKey) { sendJson(res, 503, { error: 'Astra is not configured: add OPENAI_API_KEY to this preview service.' }); return; }
         const body = (await readJsonBody(req)) as { imageBase64?: string; prompt?: string; context?: string };
-        const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.replace(/^data:image\/[^;]+;base64,/i, '') : '';
+        const imageBase64 = typeof body.imageBase64 === 'string' ? (body.imageBase64.includes(',') ? body.imageBase64.slice(body.imageBase64.indexOf(',') + 1) : body.imageBase64) : '';
         if (!imageBase64 || imageBase64.length > 2_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(imageBase64)) {
           sendJson(res, 400, { error: 'A valid Yuki eye-camera JPEG frame under 1.5 MB is required.' }); return;
         }
