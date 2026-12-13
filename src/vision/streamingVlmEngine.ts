@@ -793,7 +793,9 @@ export class StreamingVlmEngine {
               `Continuous live video stream (${frames.length} ordered frames from ${this.targetFps} FPS buffer, source: ${sourceLabel}).`,
               spatialCtx ? `Observer spatial context: ${spatialCtx}` : '',
               `Recent timeline:\n${recent}`,
-              'In ONE crisp, grounded live sentence (<22 words), describe what is actively visible or changing right now across these frames. No preamble or markdown.',
+              this.source === 'screen'
+                ? 'You are a quiet screen-understanding system, not a conversational speaker. Treat the images as chronological frames. Identify the app/page, important visible text, UI state, dialogs/errors, and what changed between frames. Preserve continuity with the recent timeline. Be precise, distinguish legible text from uncertain text, and output a compact factual observation (up to 70 words). Do not address the user or initiate a conversation.'
+                : 'In ONE crisp, grounded live sentence (<22 words), describe what is actively visible or changing right now across these frames. No preamble or markdown.',
             ]
               .filter(Boolean)
               .join('\n');
@@ -893,7 +895,9 @@ export class StreamingVlmEngine {
                 userQuery: activeQuery,
                 chunkIdx: this.chunkIdx,
               })
-            : `Continuous live feed (${frames.length} ordered frames, source: ${sourceLabel}). ${spatialCtx} Describe what is actively visible or changing right now in one crisp sentence (<22 words).`;
+            : this.source === 'screen'
+              ? `Quiet screen-understanding pass over ${frames.length} chronological frames from ${sourceLabel}. ${spatialCtx} Identify the app/page, important readable text, visible controls, dialogs/errors, and meaningful changes between frames. Keep continuity with earlier observations, report uncertainty, and use up to 70 factual words. Do not speak to the user or trigger a chat reply.`
+              : `Continuous live feed (${frames.length} ordered frames, source: ${sourceLabel}). ${spatialCtx} Describe what is actively visible or changing right now in one crisp sentence (<22 words).`;
           const direct = await fetch(cfg.openaiEndpoint.trim(), {
             method: 'POST',
             headers,
@@ -1238,11 +1242,20 @@ export class StreamingVlmEngine {
       );
     }
 
-    // Dedicated high-resolution screen frame path for Yuki. This is independent of
-    // Live voice, GPU streaming, and ThinkStream inference, so paused LVN cannot stop it.
-    if (this.source === 'screen' && this.onVisionFrame && now - this.lastVisionFrameAt >= 5000) {
+    // High-resolution screen understanding is event-driven: send the first frame,
+    // meaningful visual changes, and a slow heartbeat. This avoids repeatedly paying
+    // for near-identical screenshots while retaining a fresh view if the screen is idle.
+    const screenVisionDue =
+      this.source === 'screen' &&
+      this.onVisionFrame &&
+      (
+        this.lastVisionFrameAt === 0 ||
+        (delta >= 0.018 && now - this.lastVisionFrameAt >= 8000) ||
+        now - this.lastVisionFrameAt >= 20_000
+      );
+    if (screenVisionDue) {
       this.lastVisionFrameAt = now;
-      const visionMaxW = Math.min(1920, Math.max(1, srcW));
+      const visionMaxW = Math.min(1600, Math.max(1, srcW));
       const visionScale = Math.min(1, visionMaxW / srcW);
       const visionW = Math.max(1, Math.round(srcW * visionScale));
       const visionH = Math.max(1, Math.round(srcH * visionScale));
@@ -1253,10 +1266,17 @@ export class StreamingVlmEngine {
       const visionCtx = this.visionCanvas.getContext('2d');
       if (visionCtx) {
         drawOriented(visionCtx, visionW, visionH);
-        const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.9);
+        const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.84);
         const visionBase64 = visionDataUrl.split(',')[1];
         if (visionBase64) {
-          console.info('[Animate screen capture] frame ready for Yuki', { source: this.source, width: visionW, height: visionH, imageChars: visionBase64.length });
+          console.info('[Animate screen capture] meaningful frame queued for Yuki', {
+            source: this.source,
+            width: visionW,
+            height: visionH,
+            motionDelta: Number(delta.toFixed(4)),
+            heartbeat: delta < 0.018,
+            imageChars: visionBase64.length,
+          });
           this.onVisionFrame(visionBase64);
         }
       }
@@ -1292,6 +1312,7 @@ export class StreamingVlmEngine {
     // 7. Major visual change event hook (for Zohar/Yuki vocal/chat auto-reaction)
     if (
       !hasGpuVlm &&
+      this.source !== 'screen' &&
       this.autoReactEnabled &&
       (eventType === 'scene_cut' || eventType === 'motion_burst') &&
       this.ringBuffer.length >= 3 &&
