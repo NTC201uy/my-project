@@ -152,9 +152,17 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     const dt = Math.min(delta, 0.05);
     const t = clock.elapsedTime;
     const nowMs = performance.now();
+    avatarAutonomy.controllerConnected = connected;
+    avatarAutonomy.controllerSelected = selected;
+    avatarAutonomy.controllerPlayable = playable;
+    avatarAutonomy.controllerUpdatedAt = nowMs;
     if (portalRing.current) portalRing.current.rotation.z += dt * (connected ? 1.5 : 0.65);
 
-    if (!connected) return;
+    if (!connected) {
+      avatarAutonomy.controllerMoving = false;
+      avatarAutonomy.controllerSpeed = 0;
+      return;
+    }
     const root = localRef.current;
     if (!root) return;
 
@@ -393,6 +401,8 @@ const YukiPortalAvatar = forwardRef<THREE.Group, YukiPortalAvatarProps>(function
     }
 
     const moving = spdRef.current > 0.35;
+    avatarAutonomy.controllerMoving = moving || playerMoving;
+    avatarAutonomy.controllerSpeed = spdRef.current;
     const air = airY.current > 0.05;
     if (moving && !air) {
       walkPhase.current += dt * spdRef.current * 2.55;
