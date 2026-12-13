@@ -10,7 +10,7 @@ import type {
 import { runZoharBrain } from '../../shared/zoharBrain';
 import { persistEvolutionToAntigravity } from '../evolution/evolutionEngine';
 import { yukiMcp, type YukiMcpStatus } from '../mcp';
-import { sendAstraMessage } from '../mcp/astraBridge';
+import { sendAstraMessage, sendAstraVisionFrame } from '../mcp/astraBridge';
 import {
   completeMcpOAuthIfPresent,
   consumeBackendUrlFromQuery,
@@ -48,7 +48,7 @@ import {
 } from '../vision/streamingVlmEngine';
 import type { GpuQualityMode } from '../world/GpuEngine';
 import type { WeatherTheme } from '../world/pbrAndSky';
-import { avatarAutonomy, commandAvatarEmote, commandAvatarGoTo, liveCoords } from '../world/physicsAndNav';
+import { avatarAutonomy, commandAvatarEmote, commandAvatarGoTo, commandAvatarLookAt, commandAvatarSteer, commandAvatarStop, liveCoords, type LookTarget, type WaypointId } from '../world/physicsAndNav';
 import {
   buildYukiPerceptionPrompt,
   describeYukiSpatialSight,
@@ -276,6 +276,8 @@ export function useAnimateCore() {
   const speechQueueBusyRef = useRef(false);
   const yukiScreenVisionInFlightRef = useRef(false);
   const lastYukiScreenObservationRef = useRef('');
+  const lastAstraActionAtRef = useRef(0);
+  const lastLegacyEyeVisionAtRef = useRef(0);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
   const playerRef = useRef<LiveAudioPlayer | null>(null);
@@ -780,14 +782,116 @@ export function useAnimateCore() {
               `Facing yaw: ${(liveCoords.yukiYaw + liveCoords.yukiHeadYaw).toFixed(2)} rad; head pitch: ${liveCoords.yukiHeadPitch.toFixed(2)} rad.`,
               `Controller connected: ${avatarAutonomy.controllerConnected}; playable: ${avatarAutonomy.controllerPlayable}; moving: ${avatarAutonomy.controllerMoving}; speed: ${avatarAutonomy.controllerSpeed.toFixed(2)} m/s.`,
               `Route waypoints remaining: ${avatarAutonomy.route.length}; current intent: ${avatarAutonomy.currentIntent}; active emote: ${avatarAutonomy.activeEmote}.`,
+              `Autonomous movement enabled: ${settingsRef.current.yukiFreeWill}.`,
               'This telemetry describes Yuki herself and complements, but never overrides, what is visibly present in the image.',
-            ].join('\n')
+            ].join('\\n')
           : '';
         console.info('[Animate Yuki vision] browser callback received frame', { imageChars: jpeg.length, source: visionRef.current.source });
         if (yukiScreenVisionInFlightRef.current) return;
         yukiScreenVisionInFlightRef.current = true;
         void (async () => {
           try {
+            if (eyeMode) {
+              const astra = await sendAstraVisionFrame({
+                backendUrl: settingsRef.current.backendUrl,
+                imageBase64: jpeg,
+                prompt: [
+                  'Inspect this exact first-person frame from your own 3D sanctuary.',
+                  'Identify visible objects, landmarks, obstacles, approximate direction and distance, and meaningful changes from recent observations.',
+                  'Do not hallucinate hidden objects or claim movement has occurred.',
+                  'If autonomous movement is enabled, decide whether one safe, useful movement or look action is warranted. Do not act just to appear active. Avoid repeating the current route or a recent action.',
+                  'If no action is needed, return a concise factual observation.',
+                  'Recent first-person observations:',
+                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\\n') || '(first eye frame)',
+                ].join('\\n'),
+                context: controllerContext,
+              });
+
+              if (astra) {
+                const now = Date.now();
+                let executedAction = '';
+                const action = astra.actions[0];
+                if (
+                  action &&
+                  settingsRef.current.yukiFreeWill &&
+                  yukiRef.current.connected &&
+                  avatarAutonomy.controllerConnected &&
+                  !avatarAutonomy.controllerSelected &&
+                  now - lastAstraActionAtRef.current >= 6500
+                ) {
+                  const args = action.arguments;
+                  if (action.name === 'navigate_yuki') {
+                    const target = args.target;
+                    const allowed: WaypointId[] = ['studio', 'computer', 'terrace', 'portal', 'center', 'orb', 'cube', 'prism', 'zohar', 'wander'];
+                    if (typeof target === 'string' && allowed.includes(target as WaypointId)) {
+                      commandAvatarGoTo(target as WaypointId, { intent: 'Astra visual navigation' });
+                      executedAction = `navigate to ${target}`;
+                    }
+                  } else if (action.name === 'steer_yuki') {
+                    const n = (key: string, min: number, max: number) => {
+                      const value = typeof args[key] === 'number' ? args[key] as number : 0;
+                      return Math.max(min, Math.min(max, value));
+                    };
+                    commandAvatarSteer({
+                      forward: n('forward', -1, 1),
+                      strafe: n('strafe', -1, 1),
+                      turn: n('turn', -1, 1),
+                      sprint: args.sprint === true,
+                      durationSec: n('durationSec', 0.25, 2.5),
+                      intent: 'Astra visual motor correction',
+                    });
+                    executedAction = 'short movement correction';
+                  } else if (action.name === 'look_yuki') {
+                    const target = args.target;
+                    const allowed: LookTarget[] = ['auto', 'screen', 'zohar', 'user', 'sky', 'orb', 'cube', 'prism'];
+                    if (typeof target === 'string' && allowed.includes(target as LookTarget)) {
+                      commandAvatarLookAt(target as LookTarget, 8);
+                      executedAction = `look toward ${target}`;
+                    }
+                  } else if (action.name === 'stop_yuki') {
+                    commandAvatarStop('Astra requested a safe stop');
+                    executedAction = 'stop movement';
+                  }
+                  if (executedAction) {
+                    lastAstraActionAtRef.current = now;
+                    console.info('[Animate Astra action] dispatched', {
+                      action: executedAction,
+                      position: { x: liveCoords.yukiPos.x, y: liveCoords.yukiPos.y, z: liveCoords.yukiPos.z },
+                    });
+                  }
+                }
+
+                const observation = astra.text || (executedAction ? `Astra issued an action: ${executedAction}.` : '');
+                if (observation) {
+                  const nextTimeline = [...timelineRef.current, `Live eye update: ${observation.slice(0, 1200)}`].slice(-12);
+                  timelineRef.current = nextTimeline;
+                  const latestUnderstanding = `Astra first-person observation: ${observation.slice(0, 1200)}`;
+                  vlmRef.current?.setUnderstanding(latestUnderstanding);
+                  visionRef.current = { ...visionRef.current, currentUnderstanding: latestUnderstanding, activeBackend: astra.model };
+                  setVision((previous) => ({ ...previous, currentUnderstanding: latestUnderstanding, activeBackend: astra.model }));
+                  setStreamTimeline(nextTimeline);
+                  if (
+                    yukiRef.current.connected &&
+                    settingsRef.current.yukiSightLoop &&
+                    !busyRef.current &&
+                    !twoAiRef.current &&
+                    now - lastYukiAutoSightRef.current >= 22_000
+                  ) {
+                    lastYukiAutoSightRef.current = now;
+                    busyRef.current = true;
+                    void askYukiViaMcp(
+                      `[Astra first-person sight update]: You have just received a grounded observation from your own eye camera: "${observation.slice(0, 900)}". ${executedAction ? `Astra dispatched this in-world action: ${executedAction}. Check your measured position and controller feedback before claiming it worked.` : 'Decide whether you want to move, look around, or remain where you are.'}`,
+                    ).catch(() => undefined).finally(() => { busyRef.current = false; });
+                  }
+                }
+                return;
+              }
+
+              // No Astra key configured yet: keep the legacy bridge as a low-frequency fallback.
+              if (Date.now() - lastLegacyEyeVisionAtRef.current < 60_000) return;
+              lastLegacyEyeVisionAtRef.current = Date.now();
+            }
+
             const visionUrl = resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl);
             const prompt = eyeMode
               ? [
@@ -798,8 +902,8 @@ export function useAnimateCore() {
                   'Do not address the user or generate a conversational reply. This is quiet perception for your own awareness.',
                   controllerContext,
                   'Previous first-person eye observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\n') || '(first eye frame)',
-                ].join('\n')
+                  timelineRef.current.filter((line) => line.startsWith('Live eye update:')).slice(-3).join('\\n') || '(first eye frame)',
+                ].join('\\n')
               : [
                   'You are Yuki’s quiet visual memory system. Inspect the actual screen pixels, not telemetry.',
                   'Identify the active app/page, important visible text, current UI state, dialogs, errors, selected controls, and any obvious task in progress.',
@@ -808,8 +912,8 @@ export function useAnimateCore() {
                   'Keep a compact, structured observation that can help Yuki answer a later question about the screen.',
                   'Do not address the user, generate a conversational reply, or infer actions that are not visible.',
                   'Previous screen observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\n') || '(first frame)',
-                ].join('\n');
+                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\\n') || '(first frame)',
+                ].join('\\n');
             const response = await fetch(visionUrl, {
               method: 'POST',
               credentials: 'include',
@@ -822,9 +926,9 @@ export function useAnimateCore() {
             if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
               const observation = result.text.trim().slice(0, 1800);
               const prefix = eyeMode ? 'Live eye update:' : 'Live screen update:';
-              const normalized = observation.toLowerCase().replace(/\s+/g, ' ').trim();
+              const normalized = observation.toLowerCase().replace(/\\s+/g, ' ').trim();
               const lastLine = timelineRef.current.filter((line) => line.startsWith(prefix)).slice(-1)[0] || '';
-              if (normalized && normalized !== lastLine.slice(prefix.length).toLowerCase().replace(/\s+/g, ' ').trim()) {
+              if (normalized && normalized !== lastLine.slice(prefix.length).toLowerCase().replace(/\\s+/g, ' ').trim()) {
                 const nextTimeline = [...timelineRef.current, `${prefix} ${observation}`].slice(-12);
                 timelineRef.current = nextTimeline;
                 const latestUnderstanding = eyeMode ? `Your latest first-person eye observation: ${observation}` : `Latest screen observation: ${observation}`;
