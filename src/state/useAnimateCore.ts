@@ -760,8 +760,8 @@ export function useAnimateCore() {
                   'Keep a compact, structured observation that can help Yuki answer a later question about the screen.',
                   'Do not address the user, generate a conversational reply, or infer actions that are not visible.',
                   'Previous screen observations:',
-                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\\n') || '(first frame)',
-                ].join('\\n'),
+                  timelineRef.current.filter((line) => line.startsWith('Live screen update:')).slice(-3).join('\n') || '(first frame)',
+                ].join('\n'),
               }),
               signal: AbortSignal.timeout(30_000),
             });
@@ -1301,6 +1301,7 @@ export function useAnimateCore() {
     }
     try {
       setYukiEyesOn(false);
+      lastYukiScreenObservationRef.current = '';
       const v = await vlmRef.current!.startScreen();
       setVideoElement(v);
     } catch (err) {
