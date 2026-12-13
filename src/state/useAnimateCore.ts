@@ -716,6 +716,7 @@ export function useAnimateCore() {
       },
       onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
       onVisionFrame: (jpeg) => {
+        console.info('[Animate Yuki vision] browser callback received frame', { imageChars: jpeg.length });
         if (yukiScreenVisionInFlightRef.current) return;
         yukiScreenVisionInFlightRef.current = true;
         void (async () => {
@@ -733,6 +734,7 @@ export function useAnimateCore() {
               signal: AbortSignal.timeout(30_000),
             });
             const result = await response.json() as { ok?: boolean; text?: string; analysis?: { description?: string; visibleText?: string }; error?: string };
+            console.info('[Animate Yuki vision] browser response', { status: response.status, ok: Boolean(result.ok), error: result.error || null, textChars: result.text?.length || 0 });
             if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
               console.info('[Animate Yuki live screen vision]', {
                 analysisChars: result.text.length,
