@@ -158,7 +158,9 @@ export class StreamingVlmEngine {
   private sourceCanvas: HTMLCanvasElement | null = null;
   private stream: MediaStream | null = null;
   private captureCanvas: HTMLCanvasElement;
+  private visionCanvas: HTMLCanvasElement;
   private diffCanvas: HTMLCanvasElement;
+  private lastVisionFrameAt = 0;
   private prevLuma: Uint8Array | null = null;
 
   private ringBuffer: BufferedFrame[] = [];
@@ -217,6 +219,7 @@ export class StreamingVlmEngine {
   private onTelemetry?: (t: VisionTelemetry) => void;
   private onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
   private onLiveFrame?: (base64Jpeg: string) => void;
+  private onVisionFrame?: (base64Jpeg: string) => void;
   private onThinkTrace?: (trace: {
     thought: string;
     response: string;
@@ -249,6 +252,7 @@ export class StreamingVlmEngine {
 
   constructor() {
     this.captureCanvas = document.createElement('canvas');
+    this.visionCanvas = document.createElement('canvas');
     this.diffCanvas = document.createElement('canvas');
     this.diffCanvas.width = 64;
     this.diffCanvas.height = 36;
@@ -258,6 +262,7 @@ export class StreamingVlmEngine {
     onTelemetry?: (t: VisionTelemetry) => void;
     onVisualEvent?: (event: VisualEventType, frames: string[]) => void;
     onLiveFrame?: (base64Jpeg: string) => void;
+    onVisionFrame?: (base64Jpeg: string) => void;
     onThinkTrace?: (trace: {
       thought: string;
       response: string;
@@ -289,6 +294,7 @@ export class StreamingVlmEngine {
     this.onTelemetry = handlers.onTelemetry;
     this.onVisualEvent = handlers.onVisualEvent;
     this.onLiveFrame = handlers.onLiveFrame;
+    this.onVisionFrame = handlers.onVisionFrame;
     this.onThinkTrace = handlers.onThinkTrace;
     this.onStreamObservation = handlers.onStreamObservation;
     this.getSpatialContext = handlers.getSpatialContext;
@@ -1188,6 +1194,27 @@ export class StreamingVlmEngine {
           data: base64,
         }),
       );
+    }
+
+    // Dedicated high-resolution screen frame path for Yuki. This is independent of
+    // Live voice, GPU streaming, and ThinkStream inference, so paused LVN cannot stop it.
+    if (this.source === 'screen' && this.onVisionFrame && now - this.lastVisionFrameAt >= 5000) {
+      this.lastVisionFrameAt = now;
+      const visionMaxW = Math.min(1920, Math.max(1, srcW));
+      const visionScale = Math.min(1, visionMaxW / srcW);
+      const visionW = Math.max(1, Math.round(srcW * visionScale));
+      const visionH = Math.max(1, Math.round(srcH * visionScale));
+      if (this.visionCanvas.width !== visionW || this.visionCanvas.height !== visionH) {
+        this.visionCanvas.width = visionW;
+        this.visionCanvas.height = visionH;
+      }
+      const visionCtx = this.visionCanvas.getContext('2d');
+      if (visionCtx) {
+        visionCtx.drawImage(drawSource, 0, 0, visionW, visionH);
+        const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.9);
+        const visionBase64 = visionDataUrl.split(',')[1];
+        if (visionBase64) this.onVisionFrame(visionBase64);
+      }
     }
 
     // 4. Stream paced 1.5 FPS frames into Gemini Live voice/video WebSocket if live
