@@ -1155,11 +1155,28 @@ export class StreamingVlmEngine {
       return;
     }
 
+    // Apply the device's 180° secondary orientation to screen-share frames.
+    // Safari may expose the captured iPad display upside down even though the
+    // underlying video dimensions look valid; keep all downstream paths aligned.
+    const orientationAngle = typeof window !== 'undefined'
+      ? (window.screen?.orientation?.angle ?? (window as Window & { orientation?: number }).orientation ?? 0)
+      : 0;
+    const rotateScreen180 = this.source === 'screen' && Math.abs(orientationAngle) === 180;
+    const drawOriented = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
+      ctx.save();
+      if (rotateScreen180) {
+        ctx.translate(width, height);
+        ctx.rotate(Math.PI);
+      }
+      ctx.drawImage(drawSource!, 0, 0, width, height);
+      ctx.restore();
+    };
+
     // 1. Compute fast 64x36 grayscale optical motion delta
     const dCtx = this.diffCanvas.getContext('2d', { willReadFrequently: true });
     let delta = 0;
     if (dCtx) {
-      dCtx.drawImage(drawSource, 0, 0, 64, 36);
+      drawOriented(dCtx, 64, 36);
       const rgba = dCtx.getImageData(0, 0, 64, 36).data;
       const count = 64 * 36;
       const luma = new Uint8Array(count);
@@ -1189,7 +1206,7 @@ export class StreamingVlmEngine {
     }
     const cCtx = this.captureCanvas.getContext('2d');
     if (!cCtx) return;
-    cCtx.drawImage(drawSource, 0, 0, w, h);
+    drawOriented(cCtx, w, h);
     const dataUrl = this.captureCanvas.toDataURL('image/jpeg', 0.65);
     const base64 = dataUrl.split(',')[1];
     if (!base64) return;
@@ -1238,7 +1255,7 @@ export class StreamingVlmEngine {
       }
       const visionCtx = this.visionCanvas.getContext('2d');
       if (visionCtx) {
-        visionCtx.drawImage(drawSource, 0, 0, visionW, visionH);
+        drawOriented(visionCtx, visionW, visionH);
         const visionDataUrl = this.visionCanvas.toDataURL('image/jpeg', 0.9);
         const visionBase64 = visionDataUrl.split(',')[1];
         if (visionBase64) {
