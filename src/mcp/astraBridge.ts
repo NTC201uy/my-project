@@ -73,3 +73,58 @@ export async function sendAstraMessage(options: AstraChatOptions): Promise<strin
   if (!reply) throw new Error('Astra returned no readable text.');
   return reply;
 }
+
+export interface AstraVisionAction {
+  name: 'navigate_yuki' | 'steer_yuki' | 'look_yuki' | 'stop_yuki';
+  arguments: Record<string, unknown>;
+}
+
+export interface AstraVisionResult {
+  text: string;
+  actions: AstraVisionAction[];
+  model: string;
+}
+
+/** Sends one Yuki-eye frame to the server-side Astra vision/action planner. */
+export async function sendAstraVisionFrame(options: {
+  backendUrl?: string;
+  imageBase64: string;
+  prompt: string;
+  context: string;
+}): Promise<AstraVisionResult | null> {
+  const response = await fetch(resolveApiUrl('/api/astra-vision', options.backendUrl), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      imageBase64: options.imageBase64,
+      prompt: options.prompt,
+      context: options.context,
+    }),
+    signal: AbortSignal.timeout(28_000),
+  });
+  if (response.status === 404 || response.status === 503) return null;
+  const payload = await response.json().catch(() => ({})) as {
+    ok?: boolean;
+    text?: string;
+    actions?: Array<{ name?: string; arguments?: Record<string, unknown> }>;
+    model?: string;
+    error?: string;
+  };
+  if (!response.ok || !payload.ok) {
+    throw new Error(payload.error || `Astra vision failed (HTTP ${response.status}).`);
+  }
+  const allowed = new Set<AstraVisionAction['name']>(['navigate_yuki', 'steer_yuki', 'look_yuki', 'stop_yuki']);
+  const actions = (Array.isArray(payload.actions) ? payload.actions : [])
+    .filter((item): item is { name: AstraVisionAction['name']; arguments: Record<string, unknown> } =>
+      typeof item?.name === 'string' && allowed.has(item.name as AstraVisionAction['name']) &&
+      !!item.arguments && typeof item.arguments === 'object')
+    .slice(0, 1)
+    .map((item) => ({ name: item.name, arguments: item.arguments }));
+  return {
+    text: typeof payload.text === 'string' ? payload.text.trim() : '',
+    actions,
+    model: typeof payload.model === 'string' ? payload.model : 'gpt-6.3-astra',
+  };
+}
+
