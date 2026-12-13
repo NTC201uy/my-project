@@ -86,6 +86,8 @@ function attachRoutes(
       vlmStream: true,
       thinkStream: true,
       yukiServerAuth: yukiCfg.enabled,
+      astraConfigured: Boolean((mergedEnv.OPENAI_API_KEY || '').trim()),
+      astraModel: (mergedEnv.ASTRA_MODEL || mergedEnv.OPENAI_MODEL || 'gpt-6.3-astra').trim(),
       yukiMcpUrl: yukiCfg.configuredUrl,
       yukiMcpName: yukiCfg.configuredName,
     });
