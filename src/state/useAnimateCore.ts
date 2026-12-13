@@ -272,7 +272,6 @@ export function useAnimateCore() {
   const lastActivityRef = useRef(Date.now());
   const lastProactiveInitiationRef = useRef(0);
   const speakTimerRef = useRef<number | null>(null);
-  const lastYukiScreenVisionAtRef = useRef(0);
   const yukiScreenVisionInFlightRef = useRef(false);
 
   const vlmRef = useRef<StreamingVlmEngine | null>(null);
