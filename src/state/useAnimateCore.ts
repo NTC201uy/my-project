@@ -715,45 +715,38 @@ export function useAnimateCore() {
         visionRef.current = t;
         setVision(t);
       },
-      onLiveFrame: (jpeg) => {
-        liveSessionRef.current?.sendVideoFrame(jpeg);
-
-        // Deliver captured screen frames to Yuki independently of ThinkStream/VLM inference.
-        // This keeps Yuki's own vision working even when the Streaming LVN backend is paused.
-        const now = Date.now();
-        if (
-          vlmRef.current?.getSource() !== 'screen' ||
-          !yukiRef.current.connected ||
-          yukiScreenVisionInFlightRef.current ||
-          now - lastYukiScreenVisionAtRef.current < 5_000
-        ) return;
-
-        lastYukiScreenVisionAtRef.current = now;
+      onLiveFrame: (jpeg) => liveSessionRef.current?.sendVideoFrame(jpeg),
+      onVisionFrame: (jpeg) => {
+        if (yukiScreenVisionInFlightRef.current) return;
         yukiScreenVisionInFlightRef.current = true;
         void (async () => {
           try {
-            const response = await fetch(resolveApiUrl('/api/yuki-vision', settingsRef.current.backendUrl), {
+            // Same-origin request ensures the Animate preview session cookie is sent.
+            const response = await fetch('/api/yuki-vision', {
               method: 'POST',
               credentials: 'include',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 imageBase64: jpeg,
                 mimeType: 'image/jpeg',
-                prompt: 'Inspect this live screen-share frame directly. Describe the actual visible content and readable text. Do not rely on another AI or prior descriptions.',
+                prompt: 'Inspect this high-resolution live screen-share screenshot. Describe what is visibly on the screen and transcribe readable text accurately. If text is too small, say so; do not guess.',
               }),
               signal: AbortSignal.timeout(30_000),
             });
-            const result = await response.json() as { ok?: boolean; text?: string; error?: string };
+            const result = await response.json() as { ok?: boolean; text?: string; analysis?: { description?: string; visibleText?: string }; error?: string };
             if (response.ok && result.ok && typeof result.text === 'string' && result.text.trim()) {
-              console.info('[Animate Yuki live screen vision]', { analysisChars: result.text.length });
+              console.info('[Animate Yuki live screen vision]', {
+                analysisChars: result.text.length,
+                visibleTextChars: result.analysis?.visibleText?.length || 0,
+              });
               await askYukiViaMcp(
-                `[Your own live screen vision] You directly analyzed a newly captured screen frame. What you saw: "${result.text}". Respond naturally and only claim details supported by this image.`,
+                `[Yuki's direct screen analysis] You have just inspected a high-resolution screenshot yourself. What you saw: "${result.text}". Answer based only on that image; be explicit about anything unreadable.`,
               );
             } else {
-              console.warn('[Animate Yuki live screen vision unavailable]', { status: response.status, error: result.error || 'analysis failed' });
+              console.error('[Animate Yuki live screen vision failed]', { status: response.status, error: result.error || 'analysis failed' });
             }
           } catch (error) {
-            console.warn('[Animate Yuki live screen vision unavailable]', error instanceof Error ? error.message : 'request failed');
+            console.error('[Animate Yuki live screen vision failed]', error instanceof Error ? error.message : 'request failed');
           } finally {
             yukiScreenVisionInFlightRef.current = false;
           }
