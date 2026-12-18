@@ -700,6 +700,18 @@
       "created_at": "2026-12-10T07:16:12.554Z",
       "sender": "macOS",
       "is_cancelled": false
+    },
+    {
+      "id": "99008c53-e48d-4f38-be2d-62c591736c22",
+      "role": "user",
+      "content": "Fix it",
+      "status": "pending",
+      "model": "gemini-helium-xhigh",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-18T17:09:55.882Z",
+      "sender": "ios",
+      "is_cancelled": false
     }
   ]
 }
