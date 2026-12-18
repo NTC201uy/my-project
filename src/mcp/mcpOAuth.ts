@@ -4,6 +4,7 @@
 // persistent session storage, deduplicated silent refresh, cross-tab sync, and Vercel backend auto-linking.
 
 export const YUKI_DEFAULT_MCP_URL = 'https://mcp.animates.ai/mcp/yuki';
+export const DEFAULT_VERCEL_BACKEND_URL = 'https://my-project-jcmv.vercel.app';
 
 export const ANIMATES_COMPANIONS = [
   { id: 'yuki', name: 'Yuki', url: 'https://mcp.animates.ai/mcp/yuki' },
@@ -40,6 +41,8 @@ export interface BackendHealthInfo {
   detail?: string;
   /** Present when health succeeded by falling back to same-origin (e.g. saved backendUrl was stale). */
   fallbackToSameOrigin?: boolean;
+  /** Present when same-origin had no /api backend and health succeeded on DEFAULT_VERCEL_BACKEND_URL. */
+  fallbackBackendUrl?: string;
 }
 
 interface PendingOAuthSession {
@@ -86,8 +89,18 @@ export function normalizeBackendUrl(backendUrl?: string): string {
   }
 }
 
+export function isStaticPreviewHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'antigravity.luch.dev' || host.endsWith('.luch.dev');
+}
+
+export function getDefaultBackendUrl(): string {
+  return isStaticPreviewHost() ? DEFAULT_VERCEL_BACKEND_URL : '';
+}
+
 export function resolveApiUrl(path: string, backendUrl?: string): string {
-  const base = normalizeBackendUrl(backendUrl);
+  const base = normalizeBackendUrl(backendUrl) || getDefaultBackendUrl();
   return base ? `${base}${path}` : path;
 }
 
@@ -135,6 +148,7 @@ export function consumeBackendUrlFromQuery(): string | null {
 }
 
 async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo> {
+  const effectiveBase = normalizeBackendUrl(backendUrl) || getDefaultBackendUrl();
   const endpoint = resolveApiUrl('/api/health', backendUrl);
   try {
     const res = await fetch(endpoint, {
@@ -146,7 +160,7 @@ async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo
       let detail = `Backend returned HTTP ${res.status} on ${endpoint}.`;
       if (res.status === 401 || res.status === 403) {
         detail = `HTTP ${res.status} — Vercel Deployment Protection is blocking ${endpoint}. Turn off Vercel Authentication under Project Settings → Deployment Protection, or use your public Production Vercel URL.`;
-      } else if (res.status === 404 && !backendUrl) {
+      } else if (res.status === 404 && !effectiveBase) {
         detail = 'Static preview host (no /api backend on this domain).';
       }
       return { ok: false, mcpOAuthRedirect: false, yukiServerAuth: false, status: res.status, detail };
@@ -157,7 +171,7 @@ async function fetchSingleHealth(backendUrl?: string): Promise<BackendHealthInfo
         mcpOAuthRedirect: false,
         yukiServerAuth: false,
         status: res.status,
-        detail: backendUrl
+        detail: effectiveBase
           ? `${endpoint} returned HTML instead of JSON — check that this is your Animate Vercel URL.`
           : 'Static preview host (no /api backend on this domain).',
       };
@@ -192,13 +206,29 @@ export async function probeBackendHealth(backendUrl?: string): Promise<BackendHe
   const primary = await fetchSingleHealth(clean || undefined);
   if (primary.ok) return primary;
 
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin.toLowerCase() : '';
+
   // If a saved/pasted external backend URL is stale or unreachable, check if the current origin IS a live backend!
-  if (clean && typeof window !== 'undefined' && clean.toLowerCase() !== window.location.origin.toLowerCase()) {
+  if (clean && currentOrigin && clean.toLowerCase() !== currentOrigin) {
     const sameOrigin = await fetchSingleHealth(undefined);
     if (sameOrigin.ok) {
       return { ...sameOrigin, fallbackToSameOrigin: true };
     }
   }
+
+  // If same-origin has no /api backend (static host), fall back automatically to our live Vercel backend!
+  if (
+    !clean &&
+    !getDefaultBackendUrl() &&
+    DEFAULT_VERCEL_BACKEND_URL &&
+    currentOrigin !== DEFAULT_VERCEL_BACKEND_URL.toLowerCase()
+  ) {
+    const hosted = await fetchSingleHealth(DEFAULT_VERCEL_BACKEND_URL);
+    if (hosted.ok) {
+      return { ...hosted, fallbackBackendUrl: DEFAULT_VERCEL_BACKEND_URL };
+    }
+  }
+
   return primary;
 }
 

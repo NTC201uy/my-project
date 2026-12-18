@@ -191,9 +191,15 @@ export class YukiMcpBridge {
     } catch (err) {
       if (!this.viaProxy && err instanceof TypeError) {
         const proxied = await this.postRaw(payload, true);
-        if (proxied.status !== 404 && proxied.status !== 405) {
+        const proxyCt = (proxied.headers.get('content-type') ?? '').toLowerCase();
+        const proxyLooksLikeSpaHtml = proxyCt.includes('text/html');
+        if (proxied.status !== 404 && proxied.status !== 405 && !proxyLooksLikeSpaHtml) {
           this.viaProxy = true;
           response = proxied;
+        } else if (proxyLooksLikeSpaHtml) {
+          throw new Error(
+            'This static preview host cannot run /api/mcp-proxy. Paste your Vercel Backend URL in Settings → Yuki MCP (or open your Vercel URL directly).',
+          );
         } else {
           throw err;
         }

@@ -13,6 +13,7 @@ import { yukiMcp, type YukiMcpStatus } from '../mcp';
 import {
   completeMcpOAuthIfPresent,
   consumeBackendUrlFromQuery,
+  getDefaultBackendUrl,
   isTokenExpiringSoon,
   loadSavedBackendUrl,
   loadSavedOAuthToken,
@@ -167,15 +168,16 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-let serverChatOk = true;
+const failedChatEndpoints = new Set<string>();
 
 async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<ZoharResponse> {
   if (settings.geminiKey.trim()) {
     return runZoharBrain(req, { apiKey: settings.geminiKey, model: settings.textModel });
   }
-  if (serverChatOk) {
+  const chatEndpoint = resolveApiUrl('/api/chat', settings.backendUrl);
+  if (!failedChatEndpoints.has(chatEndpoint)) {
     try {
-      const r = await fetch(resolveApiUrl('/api/chat', settings.backendUrl), {
+      const r = await fetch(chatEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req),
@@ -186,9 +188,9 @@ async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<
         if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
         return data;
       }
-      serverChatOk = false;
+      failedChatEndpoints.add(chatEndpoint);
     } catch (err) {
-      if (err instanceof TypeError) serverChatOk = false;
+      if (err instanceof TypeError) failedChatEndpoints.add(chatEndpoint);
       else throw err;
     }
   }
@@ -198,11 +200,11 @@ async function callZohar(req: ZoharRequest, settings: AnimateSettings): Promise<
 export function useAnimateCore() {
   const [settings, setSettings] = useSaved<AnimateSettings>('settings', {
     ...DEFAULT_SETTINGS,
-    backendUrl: loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || '',
+    backendUrl: loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || getDefaultBackendUrl(),
   });
-  // Ensure legacy saved `backendUrl: ""` never shadows a persisted Vercel backend URL from OAuth/query param
+  // Ensure legacy saved `backendUrl: ""` never shadows a persisted or default Vercel backend URL
   useEffect(() => {
-    const recovered = loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || '';
+    const recovered = loadSavedBackendUrl() || loadSavedOAuthToken()?.backendUrl || getDefaultBackendUrl();
     if (recovered && !settingsRef.current.backendUrl.trim()) {
       setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: recovered }));
     }
@@ -1130,6 +1132,10 @@ export function useAnimateCore() {
           bUrl = undefined;
           saveBackendUrl('');
           setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
+        } else if (health.fallbackBackendUrl) {
+          bUrl = health.fallbackBackendUrl;
+          saveBackendUrl(bUrl);
+          setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: bUrl! }));
         }
         backendOnlineRef.current = health.ok;
         backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
@@ -1212,6 +1218,10 @@ export function useAnimateCore() {
         bUrl = undefined;
         saveBackendUrl('');
         setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
+      } else if (health.fallbackBackendUrl) {
+        bUrl = health.fallbackBackendUrl;
+        saveBackendUrl(bUrl);
+        setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: bUrl! }));
       }
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
@@ -1255,20 +1265,28 @@ export function useAnimateCore() {
   const recheckBackendHealth = useCallback(async () => {
     const clean = normalizeBackendUrl(settingsRef.current.backendUrl);
     saveBackendUrl(clean);
+    failedChatEndpoints.clear();
     const health = await probeBackendHealth(clean || undefined);
+    let effectiveBackend = clean || undefined;
     if (health.fallbackToSameOrigin) {
+      effectiveBackend = undefined;
       saveBackendUrl('');
       setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
+    } else if (health.fallbackBackendUrl) {
+      effectiveBackend = health.fallbackBackendUrl;
+      saveBackendUrl(effectiveBackend);
+      setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: effectiveBackend! }));
     }
     backendOnlineRef.current = health.ok;
     backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
     setBackendOnline(health.ok);
+    setBackendDetail(health.ok ? null : health.detail ?? null);
     setYukiServerAuth(health.yukiServerAuth);
     if (health.ok) {
       setOauthFeedback(null);
       setOauthAuthUrl(null);
       if (settingsRef.current.autoConnectYuki && !yukiRef.current.connected) {
-        void tryAutoConnectYuki('backend-recheck', health.fallbackToSameOrigin ? undefined : clean || undefined);
+        void tryAutoConnectYuki('backend-recheck', effectiveBackend);
       }
     }
     return health.ok;
@@ -1302,11 +1320,14 @@ export function useAnimateCore() {
 
       // Otherwise probe backend health once (handles fresh Vercel deploys or newly pasted backend URLs)
       const health = await probeBackendHealth(bUrl);
-      if (manualDisconnectRef.current || yukiRef.current.connected || autoConnectInFlightRef.current) return;
       if (health.fallbackToSameOrigin) {
         bUrl = undefined;
         saveBackendUrl('');
         setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
+      } else if (health.fallbackBackendUrl) {
+        bUrl = health.fallbackBackendUrl;
+        saveBackendUrl(bUrl);
+        setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: bUrl! }));
       }
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
@@ -1353,9 +1374,15 @@ export function useAnimateCore() {
     if (clean) saveBackendUrl(clean);
     void probeBackendHealth(clean || undefined).then((health) => {
       if (!alive) return;
+      let effectiveBackend = clean || undefined;
       if (health.fallbackToSameOrigin) {
+        effectiveBackend = undefined;
         saveBackendUrl('');
         setSettings((p) => (p.backendUrl ? { ...p, backendUrl: '' } : p));
+      } else if (health.fallbackBackendUrl) {
+        effectiveBackend = health.fallbackBackendUrl;
+        saveBackendUrl(effectiveBackend);
+        setSettings((p) => (p.backendUrl.trim() ? p : { ...p, backendUrl: effectiveBackend! }));
       }
       backendOnlineRef.current = health.ok;
       backendOAuthRedirectRef.current = health.mcpOAuthRedirect;
@@ -1363,7 +1390,7 @@ export function useAnimateCore() {
       setBackendDetail(health.ok ? null : health.detail ?? null);
       setYukiServerAuth(health.yukiServerAuth);
       if (health.ok && settingsRef.current.autoConnectYuki && !yukiRef.current.connected) {
-        void tryAutoConnectYuki('backend-online', health.fallbackToSameOrigin ? undefined : clean || undefined);
+        void tryAutoConnectYuki('backend-online', effectiveBackend);
       }
     });
     return () => {

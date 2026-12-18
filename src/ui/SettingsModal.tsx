@@ -5,6 +5,7 @@ import type { YukiMcpStatus } from '../mcp';
 import {
   ANIMATES_COMPANIONS,
   buildVercelEnvSnippet,
+  DEFAULT_VERCEL_BACKEND_URL,
   normalizeBackendUrl,
   type OAuthTokenBundle,
 } from '../mcp/mcpOAuth';
@@ -185,13 +186,15 @@ export default function SettingsModal({
                         : '○ Static Preview Mode — Link Your Vercel Backend Once'}
                   </span>
                 </div>
-                {backendOnline && (oauthBundle?.accessToken || yukiServerAuth) && (
+                {backendOnline && (
                   <p className="mt-1 text-emerald-100/85">
                     {yukiServerAuth
                       ? 'Your Vercel server holds Yuki credentials — every device and browser auto-connects automatically!'
                       : oauthBundle?.refreshToken
                         ? 'Saved OAuth session + refresh token active — Animate silently refreshes and auto-connects Yuki on every visit.'
-                        : 'Saved OAuth session active — Animate auto-connects Yuki on startup.'}
+                        : oauthBundle?.accessToken
+                          ? 'Saved OAuth session active — Animate auto-connects Yuki on startup.'
+                          : `Connected to ${normalizeBackendUrl(settings.backendUrl) || (typeof window !== 'undefined' ? window.location.origin : DEFAULT_VERCEL_BACKEND_URL)}.`}
                   </p>
                 )}
                 {backendOnline === false && (
@@ -353,15 +356,17 @@ export default function SettingsModal({
                     </button>
                   )}
                 </div>
-                {settings.backendUrl.trim() && (
+                {(settings.backendUrl.trim() || DEFAULT_VERCEL_BACKEND_URL) && (
                   <a
-                    href={normalizeBackendUrl(settings.backendUrl)}
+                    href={normalizeBackendUrl(settings.backendUrl) || DEFAULT_VERCEL_BACKEND_URL}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    Open My Vercel App Directly (Saved Permanently)
+                    {settings.backendUrl.trim()
+                      ? 'Open My Vercel App Directly (Saved Permanently)'
+                      : `Open Live Vercel Backend (${DEFAULT_VERCEL_BACKEND_URL})`}
                   </a>
                 )}
               </div>
