@@ -1,3 +1,4 @@
+import { liveGateway } from './liveSession';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -264,6 +265,8 @@ function attachRoutes(
       }
     })().catch(next);
   });
+
+  middlewares.use('/api/sanctuary-live',liveGateway(yukiBrowserSessions));
 
   // 0.3 Yuki -> OpenAI Responses API bridge. Requires the same private webhook bearer token.
   middlewares.use('/api/openai-chat', (req, res, next) => {
